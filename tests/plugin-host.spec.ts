@@ -3,14 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { apply, inject, name } from '../src/index'
-import {
-  EDIT_GUIDANCE,
-  EDIT_GUIDANCE_NAME,
-  EDIT_GUIDANCE_ORDER,
-  GUIDANCE,
-  GUIDANCE_NAME,
-  GUIDANCE_ORDER,
-} from '../src/host/guidance'
+import { GUIDANCE, GUIDANCE_NAME, GUIDANCE_ORDER } from '../src/host/guidance'
 import { GUARD_HEADER, ROUTE_PREFIX } from '../src/host/routes'
 import { missingService } from '../src/missing-service'
 
@@ -66,7 +59,7 @@ describe('host entry', () => {
     expect(inject).toEqual(['webServer', 'systemPrompt'])
   })
 
-  it('mounts the guard-protected route prefix and both guidance sections', () => {
+  it('mounts the guard-protected route prefix and the guidance section', () => {
     const stub = stubContext()
     apply(stub.ctx)
     expect(stub.routes).toHaveLength(1)
@@ -74,16 +67,11 @@ describe('host entry', () => {
     expect(typeof stub.routes[0]?.handler).toBe('function')
     expect(stub.sections).toEqual([
       { name: GUIDANCE_NAME, order: GUIDANCE_ORDER, text: GUIDANCE, stable: true },
-      // The agent has to know the difference a Markdown message carries, and that
-      // the file on disk is still the old version until it applies it.
-      { name: EDIT_GUIDANCE_NAME, order: EDIT_GUIDANCE_ORDER, text: EDIT_GUIDANCE, stable: true },
     ])
-    expect(stub.labels).toEqual([
-      'dsh-annotator: annotation route', 'dsh-annotator: guidance', 'dsh-annotator: edit guidance',
-    ])
+    expect(stub.labels).toEqual(['dsh-annotator: annotation route', 'dsh-annotator: guidance'])
   })
 
-  it('registers both contributions through ctx.effect, so they can be taken back', () => {
+  it('registers its contributions through ctx.effect, so they can be taken back', () => {
     const stub = stubContext()
     apply(stub.ctx)
     expect(stub.disposed).toEqual([])
