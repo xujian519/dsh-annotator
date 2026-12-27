@@ -2,7 +2,7 @@
 /** The rendered document: its frame, the policy it carries, and what a mark names. */
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarkAnchor } from '../src/shared/annotation'
-import { RENDER_WIDTH, anchorInDocument, buildRenderedDocument, loadFrameDocument } from '../src/client/html-dom'
+import { RENDER_WIDTH, anchorInDocument, buildRenderedDocument, loadFrameDocument, quoteAnchorInDocument } from '../src/client/html-dom'
 import { defined, stubRect } from './dom'
 
 /** Parse one document the way a file's own bytes reach the renderer. */
@@ -203,5 +203,127 @@ describe('naming what a mark landed on', () => {
     stubRect(defined(doc.querySelector('p')), { left: 0, top: 0, width: 40, height: 20 })
     expect(anchorInDocument(doc, 10, 10)?.selector)
       .toBe('body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > p:nth-of-type(1)')
+  })
+})
+
+describe('quoting selected text in a rendered document', () => {
+  interface StubRect {
+    readonly left: number
+    readonly top: number
+    readonly width: number
+    readonly height: number
+  }
+  interface StubRange {
+    readonly text?: string
+    readonly rects?: readonly StubRect[]
+    readonly container: Node
+  }
+
+  function selection(state: { rangeCount?: number; isCollapsed?: boolean; range?: unknown }): { sel: unknown; removed: () => number } {
+    let removed = 0
+    return {
+      sel: {
+        rangeCount: state.rangeCount ?? 1,
+        isCollapsed: state.isCollapsed ?? false,
+        getRangeAt: () => state.range,
+        removeAllRanges: () => { removed += 1 },
+      },
+      removed: () => removed,
+    }
+  }
+
+  function withView(doc: Document, sel: unknown): Document {
+    Object.defineProperty(doc, 'defaultView', { configurable: true, value: { getSelection: () => sel } })
+    return doc
+  }
+
+  function stubRange(state: StubRange): unknown {
+    return {
+      toString: () => state.text ?? '',
+      getClientRects: () => state.rects ?? [],
+      commonAncestorContainer: state.container,
+    }
+  }
+
+  it('names nothing without a document, a view, or a usable selection', () => {
+    expect(quoteAnchorInDocument(null)).toBeUndefined()
+    expect(quoteAnchorInDocument(undefined)).toBeUndefined()
+    // A parsed document has no browsing context of its own.
+    expect(quoteAnchorInDocument(parse('<p>x</p>'))).toBeUndefined()
+    const doc = parse('<html><body><p>选中的文字</p></body></html>')
+    expect(quoteAnchorInDocument(withView(doc, null))).toBeUndefined()
+    expect(quoteAnchorInDocument(withView(doc, selection({ rangeCount: 0 }).sel))).toBeUndefined()
+    expect(quoteAnchorInDocument(withView(doc, selection({ isCollapsed: true }).sel))).toBeUndefined()
+  })
+
+  it('names the block around the selection with per-line boxes and a cleaned quote', () => {
+    const doc = parse('<html><body><article id="a"><p id="p1">第一句  第二句</p></article></body></html>')
+    const p = defined(doc.querySelector('#p1'))
+    const { sel, removed } = selection({
+      range: stubRange({
+        text: '  第一句\n   第二句  ',
+        rects: [
+          { left: 10, top: 20, width: 80, height: 16 },
+          { left: 10, top: 36, width: 0, height: 16 },
+          { left: 10, top: 36, width: 50, height: 16 },
+        ],
+        container: defined(p.firstChild),
+      }),
+    })
+    const anchor = defined(quoteAnchorInDocument(withView(doc, sel)))
+    expect(removed()).toBe(1)
+    expect(anchor).toEqual({
+      tag: 'p',
+      bbox: [10, 20, 80, 32],
+      id: 'p1',
+      selector: '#p1',
+      quote: '第一句 第二句',
+      rects: [[10, 20, 80, 16], [10, 36, 50, 16]],
+    } satisfies MarkAnchor)
+  })
+
+  it('accepts an element as the common ancestor and caps the rects and quote it keeps', () => {
+    const doc = parse('<html><body><section id="s"><p>内容</p></section></body></html>')
+    const section = defined(doc.querySelector('#s'))
+    const rects = Array.from({ length: 14 }, (_, index) => ({ left: 0, top: index * 10, width: 100, height: 10 }))
+    const { sel } = selection({
+      range: stubRange({ text: '字'.repeat(260), rects, container: section }),
+    })
+    const anchor = defined(quoteAnchorInDocument(withView(doc, sel)))
+    expect(anchor.tag).toBe('section')
+    expect(anchor.id).toBe('s')
+    expect(anchor.selector).toBe('#s')
+    expect(anchor.rects).toHaveLength(12)
+    expect(anchor.bbox).toEqual([0, 0, 100, 120])
+    expect(anchor.quote).toHaveLength(200)
+  })
+
+  it('names nothing for an empty quote, no laid-out boxes, or a body-less document', () => {
+    const doc = parse('<html><body><p>文字</p></body></html>')
+    const p = defined(doc.querySelector('p'))
+    const { sel: blank } = selection({ range: stubRange({ text: ' \n ', rects: [{ left: 0, top: 0, width: 5, height: 5 }], container: p }) })
+    expect(quoteAnchorInDocument(withView(doc, blank))).toBeUndefined()
+    const { sel: empty } = selection({ range: stubRange({ text: '文字', rects: [{ left: 0, top: 0, width: 0, height: 5 }], container: p }) })
+    expect(quoteAnchorInDocument(withView(doc, empty))).toBeUndefined()
+
+    const xml = new DOMParser().parseFromString('<root><child>字</child></root>', 'application/xml')
+    const child = defined(xml.querySelector('child'))
+    const { sel } = selection({ range: stubRange({ text: '字', rects: [{ left: 0, top: 0, width: 5, height: 5 }], container: child }) })
+    expect(quoteAnchorInDocument(withView(xml, sel))).toBeUndefined()
+  })
+
+  it('falls back to the body for a container that is not inside it, and names nothing for a detached text node', () => {
+    const doc = parse('<html><body><p>文字</p></body></html>')
+    const detached = doc.createElement('span')
+    const { sel } = selection({ range: stubRange({ text: '字', rects: [{ left: 2, top: 3, width: 5, height: 5 }], container: detached }) })
+    const anchor = defined(quoteAnchorInDocument(withView(doc, sel)))
+    expect(anchor.tag).toBe('body')
+    expect(anchor.selector).toBe('body')
+
+    const orphan = doc.createTextNode('字')
+    const { sel: orphanSelection } = selection({
+      range: stubRange({ text: '字', rects: [{ left: 0, top: 0, width: 5, height: 5 }], container: orphan }),
+    })
+    expect(quoteAnchorInDocument(withView(doc, orphanSelection))).toBeUndefined()
   })
 })

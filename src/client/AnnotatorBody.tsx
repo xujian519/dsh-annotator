@@ -1,9 +1,10 @@
 /**
- * The document body: one figure with an optional annotation layer.
+ * The document body: one figure or document with its annotation layer.
  *
  * It reads the figure's bytes from the document preview owner (so the plugin
- * never reads files itself), renders them, and hands finished marks to the Host
- * half for storage before delivering them to the agent as a user message.
+ * never reads files itself), renders them, lets the reader draw numbered marks
+ * with notes edited next to the mark, and hands finished marks to the Host half
+ * for storage before delivering them to the agent as a user message.
  * @module dsh-annotator/client/AnnotatorBody
  */
 import {
@@ -13,27 +14,147 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
-import { resolveTranslate, type AnnotatorBodyProps } from './annotator-contract'
+import { resolveTranslate, type AnnotatorBodyProps, type TranslateVars } from './annotator-contract'
 import { parseFileAddress } from '../shared/address'
-import type { AnnotationDocument, AnnotationMark } from '../shared/annotation'
-import { ANNOTATION_VERSION } from '../shared/annotation'
+import type { AnnotationDocument, AnnotationMark, FigureBox, MarkAnchor, MarkIntent, SummaryLocale } from '../shared/annotation'
+import {
+  ANNOTATION_VERSION,
+  MARK_INTENTS,
+  anchorDetail,
+  anchorHeadline,
+  describeMarkList,
+  markIntent,
+  markNumber,
+  markStatus,
+  nextMarkNumber,
+  normalizeMarks,
+} from '../shared/annotation'
 import { figureMediaType } from '../shared/figure-kind'
-import { Canvas, type Tool } from './Canvas'
+import { Canvas, nextMarkId, type Tool } from './Canvas'
 import { composeReviewSvg, rasterizePng, bytesToDataUrl, type FigureLayer } from './export'
 import { figureSvgMarkup, parseFigureSvg, svgIntrinsicSize, svgViewBox } from './figure-dom'
-import { RENDER_WIDTH, anchorInDocument, buildRenderedDocument, loadFrameDocument } from './html-dom'
+import { RENDER_WIDTH, anchorInDocument, buildRenderedDocument, loadFrameDocument, quoteAnchorInDocument } from './html-dom'
 import { AnnotatorHostError, loadAnnotation, saveAnnotation, type LoadedAnnotation } from './host-api'
+import { Icon, type IconName } from './icons'
+import { paneTier, type PaneTier } from './layout-tier'
 import { NAMESPACE } from './locales'
-import { MARK_FONT_STACK, markPathData, textMarkBox } from './render'
+import { boxPoints, composerPlacementFor } from './mark-geometry'
+import { svgAnchorAt } from './element-pick'
 import { deliverAnnotation } from './session'
 import { ensureStyles } from './styles'
 
 export type { AnnotatorBodyProps, AnnotatorInjected, BodyContent, PageSurface, SurfaceDraft, Translate, TranslateVars } from './annotator-contract'
 
-/** Palette offered by the toolbar. */
-const COLORS = ['#e03131', '#1971c2', '#f08c00', '#2f9e44'] as const
+/** Palette offered by the colour popover. */
+const COLORS = ['#e03131', '#1971c2', '#f08c00', '#2f9e44', '#7c3aed'] as const
+
+/** Where a tool is offered: everywhere, on element surfaces, or on rendered HTML only. */
+type ToolScope = 'any' | 'element' | 'html'
+
+/** One toolbar tool's icon, copy key and keyboard hint. */
+interface ToolEntry {
+  readonly tool: Tool
+  readonly icon: IconName
+  readonly label: string
+  readonly key: string
+  readonly scope: ToolScope
+}
+
+/** Tools in toolbar order. */
+const TOOLS: readonly ToolEntry[] = [
+  { tool: 'select', icon: 'select', label: 'toolSelect', key: 'V', scope: 'any' },
+  { tool: 'pick', icon: 'pick', label: 'toolPick', key: 'G', scope: 'element' },
+  { tool: 'quote', icon: 'quote', label: 'toolQuote', key: 'Q', scope: 'html' },
+  { tool: 'arrow', icon: 'arrow', label: 'toolArrow', key: 'A', scope: 'any' },
+  { tool: 'rect', icon: 'rect', label: 'toolRect', key: 'R', scope: 'any' },
+  { tool: 'ellipse', icon: 'ellipse', label: 'toolEllipse', key: 'E', scope: 'any' },
+  { tool: 'pen', icon: 'pen', label: 'toolPen', key: 'P', scope: 'any' },
+  { tool: 'text', icon: 'text', label: 'toolText', key: 'T', scope: 'any' },
+]
+
+/**
+ * The tools one media type offers.
+ * @param mediaType - resolved figure media type.
+ * @returns tools available for that surface.
+ */
+function toolsFor(mediaType: string | undefined): readonly ToolEntry[] {
+  const element = mediaType === 'image/svg+xml' || mediaType === 'text/html'
+  const html = mediaType === 'text/html'
+  return TOOLS.filter(entry =>
+    entry.scope === 'any'
+    || (entry.scope === 'element' && element)
+    || (entry.scope === 'html' && html))
+}
+
+/**
+ * Tools that stay on the toolbar in the narrowest pane tier.
+ * @param mediaType - resolved figure media type.
+ * @returns core tools for the tiny tier.
+ */
+function tinyCoreTools(mediaType: string | undefined): readonly Tool[] {
+  if (mediaType === 'text/html') return ['select', 'pick', 'quote', 'arrow', 'rect']
+  if (mediaType === 'image/svg+xml') return ['select', 'pick', 'arrow', 'rect']
+  return ['select', 'arrow', 'rect', 'text']
+}
+
+/** Tool keys for the window-level shortcuts. */
+const KEY_TO_TOOL: Readonly<Record<string, Tool>> = {
+  v: 'select',
+  g: 'pick',
+  q: 'quote',
+  a: 'arrow',
+  r: 'rect',
+  e: 'ellipse',
+  p: 'pen',
+  t: 'text',
+}
+
+/** Copy keys naming each intent. */
+const INTENT_LABELS: Readonly<Record<MarkIntent, string>> = {
+  fix: 'intentFix',
+  suggest: 'intentSuggest',
+  question: 'intentQuestion',
+}
+
+/** Number keys selecting a stroke colour while annotating. */
+const KEY_TO_COLOR: Readonly<Record<string, string>> = {
+  '1': COLORS[0],
+  '2': COLORS[1],
+  '3': COLORS[2],
+  '4': COLORS[3],
+  '5': COLORS[4],
+}
+
+/** Copy keys naming each mark kind. */
+const KIND_LABELS: Readonly<Record<AnnotationMark['kind'], string>> = {
+  arrow: 'kindArrow',
+  rect: 'kindRect',
+  ellipse: 'kindEllipse',
+  pen: 'kindPen',
+  text: 'kindText',
+}
+
+/** Toast tone. */
+type Tone = 'ok' | 'error' | 'info'
+
+/** One transient message shown over the canvas. */
+interface Toast {
+  readonly tone: Tone
+  readonly text: string
+}
+
+/**
+ * Whether a keyboard event came from a field the user is typing into.
+ * @param target - the event target.
+ * @returns true for inputs, textareas and contenteditable hosts.
+ */
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable
+}
 
 /**
  * The surface once its content is readable.
@@ -48,7 +169,7 @@ type LoadedFigure =
     readonly kind: 'svg'
     readonly width: number
     readonly height: number
-    /** Sanitized markup, already sized and classed for both panel and export. */
+    /** Sanitized markup, already sized and classed for panel and export. */
     readonly markup: string
     /** The `viewBox` the export renders under. */
     readonly viewBox: string
@@ -68,53 +189,6 @@ type LoadedFigure =
     readonly document: string
   }
 
-/** Tools in toolbar order. */
-const TOOLS: readonly { readonly tool: Tool; readonly label: string }[] = [
-  { tool: 'select', label: 'toolSelect' },
-  { tool: 'arrow', label: 'toolArrow' },
-  { tool: 'rect', label: 'toolRect' },
-  { tool: 'ellipse', label: 'toolEllipse' },
-  { tool: 'pen', label: 'toolPen' },
-  { tool: 'text', label: 'toolText' },
-]
-
-/**
- * What one mark's anchor names, most specific first.
- *
- * An inline SVG figure names itself through its `<title>`; a rendered document
- * has none, and names itself through its own text or its place in the document.
- * @param mark - the mark to name.
- * @returns the name, or an empty string when the mark points at no element.
- */
-function anchorName(mark: AnnotationMark): string {
-  const anchor = mark.anchor
-  if (anchor === undefined) return ''
-  return [anchor.title, anchor.text, anchor.selector].find(value => value !== undefined && value !== '') ?? ''
-}
-
-/** Render one mark as the overlay preview used inside the marks list. */
-function markGlyph(mark: AnnotationMark): ReactNode {
-  const path = markPathData(mark)
-  const box = textMarkBox(mark)
-  return (
-    <svg width={22} height={16} viewBox="0 0 22 16" aria-hidden="true">
-      {path === undefined ? null : (
-        <path
-          d={path}
-          fill="none"
-          stroke={mark.color}
-          strokeWidth={3}
-          transform={`scale(${mark.kind === 'pen' ? 1 : 0.6})`}
-          vectorEffect="non-scaling-stroke"
-        />
-      )}
-      {box === undefined ? null : (
-        <text x={2} y={12} fontSize={11} fill={mark.color} fontFamily={MARK_FONT_STACK}>T</text>
-      )}
-    </svg>
-  )
-}
-
 /**
  * Render one figure with its annotation layer.
  * @param props - document content, addressed resource, locale seat, and session delivery face.
@@ -128,14 +202,18 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const mediaType = figureMediaType(parsedAddress?.path ?? '')
   const isVector = mediaType === 'image/svg+xml'
   const t = useCallback(
-    (key: string): string => resolveTranslate(props, key),
+    (key: string, vars?: TranslateVars): string => resolveTranslate(props, key, vars),
     [props.t, props.localeId],
   )
   const sessionId = props.sessionId ?? parsedAddress?.sessionId
+  const messageLocale: SummaryLocale = (props.localeId ?? 'zh').startsWith('en') ? 'en' : 'zh'
 
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const composerTextRef = useRef<HTMLTextAreaElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null)
   const figureHostRef = useRef<HTMLDivElement | null>(null)
-  const surfaceRef = useRef<HTMLDivElement | null>(null)
+  const frameRef = useRef<HTMLIFrameElement | null>(null)
 
   /**
    * Hand the stage to the owner as its scrollport, and keep it here too.
@@ -156,7 +234,6 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   /** Height a rendered document reports, in figure pixels; 0 until the frame has laid out. */
   const [htmlHeight, setHtmlHeight] = useState(0)
   const [figureError, setFigureError] = useState<string | null>(null)
-  const frameRef = useRef<HTMLIFrameElement | null>(null)
 
   /**
    * The surface being annotated: the page a paged renderer supplied, else the
@@ -184,10 +261,11 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const chooseMode = props.onModeChange ?? setOwnMode
   const [tool, setTool] = useState<Tool>('arrow')
   const [color, setColor] = useState<string>(COLORS[0])
-  const [marks, setMarks] = useState<AnnotationMark[]>(() => [...(props.draft?.marks ?? [])])
+  const [marks, setMarks] = useState<AnnotationMark[]>(() => normalizeMarks(props.draft?.marks ?? []))
   const [past, setPast] = useState<AnnotationMark[][]>([])
   const [future, setFuture] = useState<AnnotationMark[][]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [hoveredId, setHoveredId] = useState<string | null>(null)
   /**
    * The overall note. An owner that keeps one for a whole document supplies it
    * (and takes every change back); on its own the body owns it, as it does for a
@@ -200,8 +278,20 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const [stale, setStale] = useState(false)
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
   const [fitWidth, setFitWidth] = useState(0)
+  const [paneWidth, setPaneWidth] = useState(0)
   const [busy, setBusy] = useState<'saving' | 'sending' | null>(null)
-  const [status, setStatus] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null)
+  const [toast, setToast] = useState<Toast | null>(null)
+  const [colorOpen, setColorOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [trayOpen, setTrayOpen] = useState(true)
+  const [resolvedOpen, setResolvedOpen] = useState(false)
+  const [pickHover, setPickHover] = useState<{ readonly bbox: FigureBox; readonly label: string } | null>(null)
+  const [, setPlacementVersion] = useState(0)
+
+  const notify = useCallback((text: string, tone: Tone): void => {
+    setToast({ tone, text })
+  }, [])
 
   useEffect(() => { ensureStyles(document) }, [])
 
@@ -329,7 +419,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
         setLoaded(result)
         setHostError(null)
         if (result.annotation !== null) {
-          setMarks([...result.annotation.marks])
+          setMarks(normalizeMarks(result.annotation.marks))
           writeSummary(result.annotation.summary ?? '')
           setCreatedAt(result.annotation.createdAt)
           setStale(result.annotation.figure.sha256 !== result.sha256)
@@ -343,7 +433,20 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     return () => { controller.abort() }
   }, [address, chooseMode, isPage, mediaType, writeSummary])
 
-  // --- fit width ------------------------------------------------------------
+  // --- fit width & pane tier ------------------------------------------------
+
+  useEffect(() => {
+    // Tier comes from the body's own width, not the stage's: in rail mode the
+    // stage narrows to make room for the tray, and measuring it would send the
+    // tier back to compact and flip the layout forever.
+    const root = rootRef.current
+    if (root === null) return
+    const measure = (): void => { setPaneWidth(root.clientWidth) }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(root)
+    return () => { observer.disconnect() }
+  }, [])
 
   useEffect(() => {
     const stage = stageRef.current
@@ -362,6 +465,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     return Math.min(1.5, Math.max(0.05, fitWidth / size.width))
   }, [zoom, fitWidth, size])
 
+  const activeMarks = useMemo(() => marks.filter(mark => markStatus(mark) !== 'resolved'), [marks])
+
+  const tier: PaneTier = paneTier(paneWidth <= 0 ? 600 : paneWidth)
+
   // --- edits ----------------------------------------------------------------
 
   const commit = useCallback((next: AnnotationMark[]): void => {
@@ -370,16 +477,80 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     setMarks(next)
   }, [marks])
 
-  const addMark = useCallback((mark: AnnotationMark): void => { commit([...marks, mark]) }, [commit, marks])
+  const addMark = useCallback((mark: AnnotationMark): void => {
+    const no = props.nextMarkNo === undefined ? nextMarkNumber(marks) : props.nextMarkNo()
+    commit([...marks, { ...mark, no, intent: 'fix', status: 'open' }])
+  }, [commit, marks, props.nextMarkNo])
+
+  /** Turn a picked element or quoted text into a rectangle mark carrying its anchor. */
+  const createAnchoredMark = useCallback((anchor: MarkAnchor): void => {
+    const mark: AnnotationMark = {
+      id: nextMarkId(),
+      kind: 'rect',
+      color,
+      points: boxPoints(anchor.bbox),
+      anchor,
+    }
+    addMark(mark)
+    setPickHover(null)
+    setSelectedId(mark.id)
+  }, [addMark, color])
 
   const removeMark = useCallback((id: string): void => {
     commit(marks.filter(mark => mark.id !== id))
     setSelectedId(current => (current === id ? null : current))
+    setHoveredId(current => (current === id ? null : current))
   }, [commit, marks])
 
   const setMarkText = useCallback((id: string, text: string): void => {
     setMarks(current => current.map(mark => (mark.id === id ? { ...mark, text } : mark)))
   }, [])
+
+  const setMarkIntent = useCallback((id: string, intent: MarkIntent): void => {
+    setMarks(current => current.map(mark => (mark.id === id ? { ...mark, intent } : mark)))
+  }, [])
+
+  const resolveMark = useCallback((id: string): void => {
+    commit(marks.map(mark => (mark.id === id ? { ...mark, status: 'resolved' as const } : mark)))
+  }, [commit, marks])
+
+  const unresolveMark = useCallback((id: string): void => {
+    commit(marks.map(mark => (mark.id === id ? { ...mark, status: 'sent' as const } : mark)))
+  }, [commit, marks])
+
+  // Picking and quoting happen inside the frame's own document: the overlay lets
+  // pointer events through, and these listeners name what the pointer or the
+  // selection landed on. The document is cleared of scripts by construction.
+  useEffect(() => {
+    if (htmlSource === null || mode !== 'annotate' || (tool !== 'pick' && tool !== 'quote')) return
+    const doc = frameRef.current?.contentDocument
+    if (doc === null || doc === undefined) return
+    const onMove = (event: MouseEvent): void => {
+      const anchor = anchorInDocument(doc, event.clientX, event.clientY)
+      setPickHover(anchor === undefined ? null : { bbox: anchor.bbox, label: anchorHeadline(anchor, messageLocale) })
+    }
+    const onClick = (event: MouseEvent): void => {
+      const anchor = anchorInDocument(doc, event.clientX, event.clientY)
+      if (anchor !== undefined) createAnchoredMark(anchor)
+    }
+    const onSelect = (): void => {
+      const anchor = quoteAnchorInDocument(doc)
+      if (anchor !== undefined) createAnchoredMark(anchor)
+    }
+    const onLeave = (): void => { setPickHover(null) }
+    if (tool === 'pick') {
+      doc.addEventListener('mousemove', onMove)
+      doc.addEventListener('click', onClick)
+      doc.documentElement.addEventListener('mouseleave', onLeave)
+      return () => {
+        doc.removeEventListener('mousemove', onMove)
+        doc.removeEventListener('click', onClick)
+        doc.documentElement.removeEventListener('mouseleave', onLeave)
+      }
+    }
+    doc.addEventListener('mouseup', onSelect)
+    return () => { doc.removeEventListener('mouseup', onSelect) }
+  }, [createAnchoredMark, htmlSource, messageLocale, mode, tool])
 
   const undo = useCallback((): void => {
     setPast(history => {
@@ -401,23 +572,62 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     })
   }, [marks])
 
+  /** Close transient popovers whenever the reader picks another tool. */
+  const pickTool = useCallback((next: Tool): void => {
+    setTool(next)
+    setMenuOpen(false)
+    setColorOpen(false)
+    setPickHover(null)
+  }, [])
+
+  const pickMode = useCallback((next: 'view' | 'annotate'): void => {
+    setMenuOpen(false)
+    setColorOpen(false)
+    setShortcutsOpen(false)
+    setPickHover(null)
+    chooseMode(next)
+  }, [chooseMode])
+
+  // A tool belongs to a surface: switching to a figure that offers no picker or
+  // quote tool falls back to the arrow rather than holding an unavailable tool.
+  useEffect(() => {
+    if (toolsFor(mediaType).some(entry => entry.tool === tool)) return
+    setTool('arrow')
+    setPickHover(null)
+  }, [mediaType, tool])
+
+  const stepZoom = useCallback((factor: number): void => {
+    setZoom(current => {
+      const base = current === 'fit' ? scale : current
+      return Math.min(6, Math.max(0.1, base * factor))
+    })
+  }, [scale])
+
+  const clearMarks = useCallback((): void => {
+    // The button is disabled when there is nothing to clear; this guard is what
+    // decides, so a programmatic click cannot stack empty undo steps.
+    if (marks.length === 0) return
+    commit([])
+    setSelectedId(null)
+    setHoveredId(null)
+    setMenuOpen(false)
+  }, [commit, marks.length])
+
   /**
    * Report every edit upward, so an owner that unmounts this surface (a page
    * change) can hand the unsaved work back when the surface returns.
    */
   useEffect(() => { props.onDraftChange?.({ marks }) }, [marks, props.onDraftChange])
 
+  // A composer only belongs to annotate mode; leaving it drops the selection.
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'z' && event.key !== 'Z') return
-      if (!(event.metaKey || event.ctrlKey)) return
-      event.preventDefault()
-      if (event.shiftKey) redo()
-      else undo()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => { window.removeEventListener('keydown', onKeyDown) }
-  }, [undo, redo])
+    if (mode !== 'annotate') setSelectedId(null)
+  }, [mode])
+
+  // Focusing the note field whenever a mark opens keeps "draw, then type" one move.
+  useEffect(() => {
+    composerTextRef.current?.focus()
+  }, [selectedId, mode])
 
   // --- export and delivery --------------------------------------------------
 
@@ -427,7 +637,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     return await rasterizePng(svg, target.width, target.height, exportScale)
   }, [marks])
 
-  const buildDocument = useCallback((target: { readonly width: number; readonly height: number }): AnnotationDocument | null => {
+  const buildDocument = useCallback((target: { readonly width: number; readonly height: number }, documentMarks: readonly AnnotationMark[]): AnnotationDocument | null => {
     if (loaded === null) return null
     const now = new Date().toISOString()
     return {
@@ -442,10 +652,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
       },
       createdAt: createdAt ?? now,
       updatedAt: now,
-      marks,
+      marks: documentMarks,
       ...(summary.trim() === '' ? {} : { summary: summary.trim() }),
     }
-  }, [address, createdAt, loaded, marks, summary])
+  }, [address, createdAt, loaded, summary])
 
   const run = useCallback(async (deliver: boolean): Promise<void> => {
     // The only enforcement point: the toolbar buttons stay clickable so this
@@ -453,19 +663,24 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     // A surface with no height is one nothing could have been drawn on, and it is
     // not a surface a marks file may describe.
     if (marks.length === 0 || size === null || size.height <= 0) return
+    if (deliver && activeMarks.length === 0) return
     setBusy(deliver ? 'sending' : 'saving')
-    setStatus({ tone: 'info', text: t(deliver ? 'sending' : 'saving') })
+    notify(t(deliver ? 'sending' : 'saving'), 'info')
     try {
       // Only a figure the browser can flatten has a picture to send; a rendered
       // document travels as its marks file and the locators inside it.
       const review = layer === null ? undefined : await exportPng(layer)
-      const document_ = buildDocument(size)
+      const now = new Date().toISOString()
+      const outgoingMarks = deliver
+        ? marks.map(mark => (markStatus(mark) === 'resolved' ? mark : { ...mark, status: 'sent' as const, sentAt: now }))
+        : marks
+      const document_ = buildDocument(size, outgoingMarks)
       if (document_ === null) throw new Error(t('loadFailed'))
       const saved = await saveAnnotation(address, document_, review)
       setCreatedAt(document_.createdAt)
       setStale(false)
       if (!deliver) {
-        setStatus({ tone: 'ok', text: `${t('saved')}${saved.annotationPath}` })
+        setToast({ tone: 'ok', text: `${t('saved')}${saved.annotationPath}` })
         return
       }
       if (props.sessions === undefined) throw new Error('the sessions service is unavailable')
@@ -480,180 +695,538 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
         paths: saved,
         pageImages: review === undefined ? [] : [{ page: 1, image: review }],
         annotatedPdf: undefined,
-        locale: (props.localeId ?? 'zh').startsWith('en') ? 'en' : 'zh',
+        locale: messageLocale,
       })
-      setStatus({ tone: 'ok', text: `${t('sent')}${saved.annotationPath}` })
+      setMarks(outgoingMarks)
+      setToast({ tone: 'ok', text: `${t('sent')}${saved.annotationPath}` })
     } catch (error) {
-      setStatus({ tone: 'error', text: `${t('saveError')}${error instanceof Error ? error.message : String(error)}` })
+      setToast({ tone: 'error', text: `${t('saveError')}${error instanceof Error ? error.message : String(error)}` })
     } finally {
       setBusy(null)
     }
-  }, [address, buildDocument, exportPng, layer, marks.length, props.localeId, props.sessions, sessionId, size, t])
+  }, [activeMarks.length, address, buildDocument, exportPng, layer, marks, marks.length, messageLocale, notify, props.sessions, sessionId, size, t])
+
+  const copyMessage = useCallback((): void => {
+    if (activeMarks.length === 0) return
+    void navigator.clipboard?.writeText(describeMarkList(marks, messageLocale))
+    notify(t('copied'), 'ok')
+  }, [activeMarks.length, marks, messageLocale, notify, t])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const key = event.key
+      const lower = key.toLowerCase()
+      const mod = event.metaKey || event.ctrlKey
+      if (mod && lower === 'z') {
+        if (isTypingTarget(event.target)) return
+        event.preventDefault()
+        if (event.shiftKey) redo()
+        else undo()
+        return
+      }
+      if (mod && key === 'Enter') {
+        if (isTypingTarget(event.target) || isPage || mode !== 'annotate') return
+        event.preventDefault()
+        setSelectedId(null)
+        void run(true)
+        return
+      }
+      if (isTypingTarget(event.target)) return
+      if (key === 'Escape') {
+        if (shortcutsOpen) {
+          event.preventDefault()
+          setShortcutsOpen(false)
+          return
+        }
+        if (selectedId !== null) {
+          setSelectedId(null)
+          return
+        }
+        if (mode === 'annotate' && tool !== 'select') setTool('select')
+        return
+      }
+      if (key === '?') {
+        event.preventDefault()
+        setShortcutsOpen(true)
+        return
+      }
+      if (shortcutsOpen || mode !== 'annotate') return
+      const mapped = KEY_TO_TOOL[lower]
+      if (mapped !== undefined && toolsFor(mediaType).some(entry => entry.tool === mapped)) {
+        event.preventDefault()
+        pickTool(mapped)
+        return
+      }
+      const pickedColor = KEY_TO_COLOR[key]
+      if (pickedColor !== undefined) {
+        event.preventDefault()
+        setColor(pickedColor)
+        setColorOpen(false)
+        return
+      }
+      if ((key === 'Delete' || key === 'Backspace') && selectedId !== null) {
+        event.preventDefault()
+        removeMark(selectedId)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => { window.removeEventListener('keydown', onKeyDown) }
+  }, [isPage, mediaType, mode, pickTool, redo, removeMark, run, selectedId, shortcutsOpen, tool, undo])
 
   // --- render ---------------------------------------------------------------
 
-  /** Whether this body holds a rendered document rather than a figure file. */
-  const isHtml = mediaType === 'text/html'
-  /** Name what one figure point landed on, for a surface that holds its own elements. */
-  const anchorAtFigurePoint = useCallback(
-    (x: number, y: number) => anchorInDocument(frameRef.current?.contentDocument, x, y),
-    [],
-  )
-
   if (mediaType === undefined) return <p className="da-hint">{t('unsupported')}</p>
-  if (data === undefined && surface === undefined) return <p className="da-hint">{t(isHtml ? 'htmlLoading' : 'loading')}</p>
+  if (data === undefined && surface === undefined) return <p className="da-hint">{t(mediaType === 'text/html' ? 'htmlLoading' : 'loading')}</p>
   if (figureError !== null) return <p className="da-hint" role="alert">{figureError}</p>
 
+  /** Name what one figure point landed on, for a surface that holds its own elements. */
+  const anchorAtFigurePoint = (x: number, y: number) => anchorInDocument(frameRef.current?.contentDocument, x, y)
+
+  /** Name a mark by what it was made from: a picked element and a quote read differently from a drawn box. */
+  const markKindLabel = (mark: AnnotationMark): string => {
+    if (mark.kind === 'rect' && mark.anchor !== undefined) {
+      return mark.anchor.quote === undefined ? t('kindElement') : t('kindQuote')
+    }
+    return t(KIND_LABELS[mark.kind])
+  }
+
   const selected = marks.find(mark => mark.id === selectedId) ?? null
+  const selectedNumber = selected === null ? 0 : markNumber(selected, marks.findIndex(mark => mark.id === selected.id))
   const surfaceStyle: CSSProperties = size === null
     ? {}
     : { width: size.width * scale, height: size.height * scale }
   const figureStyle: CSSProperties = size === null
     ? {}
     : { width: size.width, height: size.height, transform: `scale(${scale})`, transformOrigin: 'top left' }
+  const placement = composerPlacementFor(selected, stageRef.current, canvasWrapRef.current, size)
 
-  return (
-    <div className="da-root">
-      <div className="da-toolbar">
-        <button type="button" className="da-btn" aria-pressed={mode === 'view'}
-          onClick={() => { chooseMode('view') }}>{t('view')}</button>
-        <button type="button" className="da-btn" aria-pressed={mode === 'annotate'}
-          onClick={() => { chooseMode('annotate') }}>{t('annotate')}</button>
-        <span className="da-spacer" />
-        {mode === 'annotate' ? (
-          <>
-            {TOOLS.map(entry => (
-              <button key={entry.tool} type="button" className="da-btn" aria-pressed={tool === entry.tool}
-                onClick={() => { setTool(entry.tool) }}>{t(entry.label)}</button>
-            ))}
-            {COLORS.map(value => (
-              <button key={value} type="button" className="da-swatch" aria-pressed={color === value}
-                style={{ background: value }} aria-label={value}
-                onClick={() => { setColor(value) }} />
-            ))}
-            {/* The keyboard reaches undo and redo whatever the buttons show, so
-                the disabled state is an affordance and the guards behind the
-                handlers are what actually decide. */}
-            <button type="button" className="da-btn" disabled={past.length === 0} onClick={undo}>{t('undo')}</button>
-            <button type="button" className="da-btn" disabled={future.length === 0} onClick={redo}>{t('redo')}</button>
-            <button type="button" className="da-btn" disabled={marks.length === 0}
-              onClick={() => { commit([]) }}>{t('clear')}</button>
-          </>
+  const tools = toolsFor(mediaType)
+  const tinyCore = tinyCoreTools(mediaType)
+  const isTiny = tier === 'tiny'
+  const labeledMode = tier === 'full' || tier === 'rail'
+  const hiddenTools = isTiny ? tools.filter(entry => !tinyCore.includes(entry.tool)) : []
+  const activeHidden = isTiny && !tinyCore.includes(tool) ? tool : null
+  const activeHiddenEntry = activeHidden === null ? undefined : tools.find(entry => entry.tool === activeHidden)
+  const moreLabel = activeHiddenEntry === undefined
+    ? t(isTiny ? 'moreTools' : 'more')
+    : `${t('moreTools')} · ${t(activeHiddenEntry.label)}`
+
+  const renderToolbar = (): ReactNode => (
+    <div className="da-toolbar" role="toolbar" aria-label={t('title')}>
+      <div className="da-seg da-mode-seg" role="group" aria-label={t('title')}>
+        <button type="button" className={`da-seg-btn${mode === 'view' ? ' da-on' : ''}`}
+          aria-pressed={mode === 'view'} aria-label={t('view')} title={t('view')}
+          onClick={() => { pickMode('view') }}>
+          <Icon name="view" />{labeledMode ? <span>{t('view')}</span> : null}
+        </button>
+        <button type="button" className={`da-seg-btn${mode === 'annotate' ? ' da-on' : ''}`}
+          aria-pressed={mode === 'annotate'} aria-label={t('annotate')} title={t('annotate')}
+          onClick={() => { pickMode('annotate') }}>
+          <Icon name="annotate" />{labeledMode ? <span>{t('annotate')}</span> : null}
+        </button>
+      </div>
+      {mode !== 'annotate' ? null : (
+        <>
+          <div className="da-seg da-tool-seg" role="toolbar" aria-label={t('title')}>
+            {tools.map(entry => {
+              const extra = isTiny && !tinyCore.includes(entry.tool)
+              return (
+                <button key={entry.tool} type="button"
+                  className={`da-tool-btn${tool === entry.tool ? ' da-on' : ''}${extra ? ' da-tool-extra' : ''}`}
+                  aria-pressed={tool === entry.tool} aria-label={t(entry.label)} title={`${t(entry.label)} (${entry.key})`}
+                  onClick={() => { pickTool(entry.tool) }}>
+                  <Icon name={entry.icon} />
+                </button>
+              )
+            })}
+          </div>
+          <div className="da-color-wrap">
+            <button type="button" className="da-icon-btn da-color-btn" aria-label={t('color')} title={t('color')}
+              aria-pressed={colorOpen} onClick={() => { setColorOpen(open => !open); setMenuOpen(false) }}>
+              <span className="da-color-dot" style={{ background: color }} />
+            </button>
+            {colorOpen ? (
+              <div className="da-pop da-color-pop" role="group" aria-label={t('color')}>
+                {COLORS.map(value => (
+                  <button key={value} type="button" className="da-swatch" aria-label={value}
+                    aria-pressed={color === value} title={value} style={{ background: value }}
+                    onClick={() => { setColor(value); setColorOpen(false) }} />
+                ))}
+              </div>
+            ) : null}
+          </div>
+          {isTiny ? null : (
+            <>
+              <span className="da-toolbar-sep" />
+              <button type="button" className="da-icon-btn" aria-label={t('undo')} title={`${t('undo')} (⌘Z)`}
+                disabled={past.length === 0} onClick={undo}><Icon name="undo" /></button>
+              <button type="button" className="da-icon-btn" aria-label={t('redo')} title={`${t('redo')} (⇧⌘Z)`}
+                disabled={future.length === 0} onClick={redo}><Icon name="redo" /></button>
+            </>
+          )}
+        </>
+      )}
+      <span className="da-grow" />
+      <div className="da-more-wrap">
+        <button type="button"
+          className={`da-icon-btn da-more-btn${activeHiddenEntry === undefined ? '' : ' da-on'}`}
+          aria-label={moreLabel} title={moreLabel} aria-expanded={menuOpen}
+          onClick={() => { setMenuOpen(open => !open); setColorOpen(false) }}>
+          <Icon name={activeHiddenEntry === undefined ? 'more' : activeHiddenEntry.icon} />
+        </button>
+        {menuOpen ? (
+          <div className="da-pop da-menu-pop" role="menu" aria-label={moreLabel}>
+            {isTiny && hiddenTools.length > 0 ? (
+              <>
+                <div className="da-menu-label">{t('moreTools')}</div>
+                {hiddenTools.map(entry => (
+                  <button key={entry.tool} type="button" role="menuitem"
+                    className={`da-menu-item${tool === entry.tool ? ' da-on' : ''}`}
+                    aria-label={t(entry.label)} onClick={() => { pickTool(entry.tool) }}>
+                    <Icon name={entry.icon} /><span>{t(entry.label)}</span><span className="da-kbd-hint">{entry.key}</span>
+                  </button>
+                ))}
+                <div className="da-menu-sep" />
+              </>
+            ) : null}
+            {isTiny ? (
+              <>
+                <button type="button" role="menuitem" className="da-menu-item" aria-label={t('undo')}
+                  disabled={past.length === 0} onClick={() => { setMenuOpen(false); undo() }}>
+                  <Icon name="undo" /><span>{t('undo')}</span><span className="da-kbd-hint">⌘Z</span>
+                </button>
+                <button type="button" role="menuitem" className="da-menu-item" aria-label={t('redo')}
+                  disabled={future.length === 0} onClick={() => { setMenuOpen(false); redo() }}>
+                  <Icon name="redo" /><span>{t('redo')}</span><span className="da-kbd-hint">⇧⌘Z</span>
+                </button>
+                <div className="da-menu-sep" />
+              </>
+            ) : null}
+            <button type="button" role="menuitem" className="da-menu-item" aria-label={t('shortcuts')}
+              onClick={() => { setMenuOpen(false); setShortcutsOpen(true) }}>
+              <Icon name="keyboard" /><span>{t('shortcuts')}</span><span className="da-kbd-hint">?</span>
+            </button>
+            <button type="button" role="menuitem" className="da-menu-item da-danger" aria-label={t('clear')}
+              onClick={clearMarks}>
+              <Icon name="trash" /><span>{t('clear')}</span>
+            </button>
+          </div>
         ) : null}
-        <button type="button" className="da-btn" aria-pressed={zoom === 'fit'}
-          onClick={() => { setZoom('fit') }}>{t('fitWidth')}</button>
-        <button type="button" className="da-btn" aria-pressed={zoom === 1}
-          onClick={() => { setZoom(1) }}>{t('actual')}</button>
-        <button type="button" className="da-btn" onClick={() => { setZoom(current => Math.max(0.1, (current === 'fit' ? scale : current) / 1.25)) }}>{t('zoomOut')}</button>
-        <button type="button" className="da-btn" onClick={() => { setZoom(current => Math.min(6, (current === 'fit' ? scale : current) * 1.25)) }}>{t('zoomIn')}</button>
-        <span className="da-spacer" />
-        {/* One page of a document is not the document: the owner that keeps every
-            page's marks is the one that saves and sends. */}
-        {isPage ? null : (
-          <>
-            <button type="button" className="da-btn" disabled={busy !== null}
-              onClick={() => { void run(false) }}>{t('save')}</button>
-            <button type="button" className="da-btn" disabled={busy !== null}
-              onClick={() => { void run(true) }}>{t('saveAndSend')}</button>
-          </>
+      </div>
+    </div>
+  )
+
+  const renderMarkCard = (mark: AnnotationMark, index: number): ReactNode => {
+    const status = markStatus(mark)
+    const intent = markIntent(mark)
+    const statusLabel = t(status === 'sent' ? 'statusSent' : 'statusResolved')
+    return (
+      <div key={mark.id}
+        className={`da-mark${selectedId === mark.id ? ' da-mark-selected' : ''}${status === 'resolved' ? ' da-mark-resolved' : ''}`}
+        onMouseEnter={() => { setHoveredId(mark.id) }}
+        onMouseLeave={() => { setHoveredId(current => (current === mark.id ? null : current)) }}>
+        <div className="da-mark-top">
+          <span className="da-mark-num" style={{ background: mark.color }}>{markNumber(mark, index)}</span>
+          <span className={`da-intent da-intent-${intent}`}>{t(INTENT_LABELS[intent])}</span>
+          <span className="da-mark-sum">
+            {markKindLabel(mark)}
+            {mark.anchor === undefined ? '' : ` → ${anchorHeadline(mark.anchor, messageLocale)}`}
+          </span>
+          {status === 'open' ? null : (
+            <span className="da-chip-status" title={statusLabel} aria-label={statusLabel}>
+              <Icon name={status === 'sent' ? 'check' : 'checkCircle'} />
+              <span className="da-chip-label">{statusLabel}</span>
+            </span>
+          )}
+          {status === 'sent' ? (
+            <button type="button" className="da-mark-act" aria-label={t('resolveAction')} title={t('resolveAction')}
+              onClick={() => { resolveMark(mark.id) }}>
+              <Icon name="checkCircle" />
+            </button>
+          ) : null}
+          {status === 'resolved' ? (
+            <button type="button" className="da-mark-act" aria-label={t('unresolveAction')} title={t('unresolveAction')}
+              onClick={() => { unresolveMark(mark.id) }}>
+              <Icon name="rotate" />
+            </button>
+          ) : null}
+          <button type="button" className="da-mark-del" aria-label={t('delete')} title={t('delete')}
+            onClick={() => { removeMark(mark.id) }}>
+            <Icon name="trash" />
+          </button>
+        </div>
+        <button type="button" className="da-mark-text" onClick={() => { setSelectedId(mark.id) }}>
+          {mark.text !== undefined && mark.text.trim() !== '' ? mark.text.trim() : t('emptyText')}
+        </button>
+        {mark.anchor === undefined ? null : (
+          <div className="da-mark-anchor">
+            <Icon name="pin" /><span>{anchorDetail(mark.anchor, messageLocale)}</span>
+          </div>
         )}
       </div>
+    )
+  }
 
-      {hostError === null ? null : <div className="da-status" data-tone="error">{`${t('readError')}${hostError}`}</div>}
-      {stale ? <div className="da-status" data-tone="error">{t(isHtml ? 'htmlStale' : 'stale')}</div> : null}
-      {status === null ? null : <div className="da-status" data-tone={status.tone === 'info' ? undefined : status.tone}>{status.text}</div>}
-
-      <div className="da-stage" ref={attachStage}>
-        <div className="da-surface" ref={surfaceRef} style={surfaceStyle}>
-          <div style={{ ...figureStyle, position: 'relative' }}>
-            {figure?.kind === 'svg' ? (
-              <div ref={figureHostRef} dangerouslySetInnerHTML={{ __html: figure.markup }} />
-            ) : figure?.kind === 'raster' ? (
-              <img
-                className="da-figure"
-                src={figure.objectUrl}
-                width={size?.width}
-                height={size?.height}
-                alt=""
-                onLoad={(event) => {
-                  const image = event.currentTarget
-                  setFileRasterSize({ width: image.naturalWidth, height: image.naturalHeight })
-                }}
-              />
-            ) : figure?.kind === 'html' ? (
-              // Same origin, scripts off: the body may read the frame's markup and
-              // nothing inside it can run or reach anywhere. The overlay above
-              // takes every pointer event, so the document is never navigated.
-              <iframe
-                ref={frameRef}
-                className="da-html"
-                title={t('htmlFrame')}
-                sandbox="allow-same-origin"
-                // The height the frame reported for its own content: until it
-                // reports one, the surface is not there to draw on.
-                style={{ width: figure.width, height: htmlHeight }}
-              />
-            ) : null}
-            {size === null ? null : (
-              <Canvas
-                width={size.width}
-                height={size.height}
-                marks={marks}
-                tool={mode === 'annotate' ? tool : 'select'}
-                color={color}
-                containerRef={figureHostRef}
-                anchoring={isVector}
-                anchorAtFigurePoint={figure?.kind === 'html' ? anchorAtFigurePoint : undefined}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-                onAdd={addMark}
-                onRemove={removeMark}
-              />
+  const renderTray = (): ReactNode => {
+    if (mode !== 'annotate') return null
+    const openItems = marks.map((mark, index) => ({ mark, index })).filter(item => markStatus(item.mark) !== 'resolved')
+    const resolvedItems = marks.map((mark, index) => ({ mark, index })).filter(item => markStatus(item.mark) === 'resolved')
+    const unsentCount = openItems.filter(item => markStatus(item.mark) !== 'sent').length
+    const sendLabel = openItems.length === 0 || unsentCount > 0
+      ? t('sendCount', { count: openItems.length })
+      : t('resendCount', { count: openItems.length })
+    return (
+      <div className={`da-tray${trayOpen ? '' : ' da-tray-collapsed'}`}>
+        <button type="button" className="da-tray-toggle" aria-expanded={trayOpen}
+          onClick={() => { setTrayOpen(open => !open) }}>
+          <Icon name="panel" />
+          <span className="da-tray-title">{t('marks')}</span>
+          <span className="da-count">{openItems.length}</span>
+          <span className="da-grow" />
+          <Icon name={trayOpen ? 'chevronDown' : 'chevronUp'} />
+        </button>
+        {trayOpen ? (
+          <>
+            <div className="da-goal">
+              <Icon name="target" />
+              <label htmlFor="da-goal-input">{t('summary')}</label>
+              <input id="da-goal-input" className="da-goal-input" value={summary}
+                placeholder={t('summaryPlaceholder')} onChange={(event) => { writeSummary(event.target.value) }} />
+            </div>
+            <div className="da-marks">
+              {marks.length === 0 ? <div className="da-hint">{t('noMarks')}</div> : openItems.map(item => renderMarkCard(item.mark, item.index))}
+              {resolvedItems.length === 0 ? null : (
+                <div className="da-resolved-group">
+                  <button type="button" className="da-resolved-toggle" aria-expanded={resolvedOpen}
+                    onClick={() => { setResolvedOpen(open => !open) }}>
+                    <Icon name={resolvedOpen ? 'chevronDown' : 'chevronUp'} />
+                    <span>{`${t('statusResolved')} (${resolvedItems.length})`}</span>
+                  </button>
+                  {resolvedOpen ? resolvedItems.map(item => renderMarkCard(item.mark, item.index)) : null}
+                </div>
+              )}
+            </div>
+            {isPage ? null : (
+              <div className="da-tray-foot">
+                <button type="button" className="da-foot-btn" aria-label={t('copyMessage')} title={t('copyMessage')}
+                  onClick={copyMessage}>
+                  <Icon name="copy" /><span className="da-foot-label">{t('copyMessage')}</span>
+                </button>
+                <button type="button" className="da-foot-btn" aria-label={t('save')} title={t('save')}
+                  disabled={busy !== null} onClick={() => { void run(false) }}>
+                  <Icon name="save" /><span className="da-foot-label">{t('save')}</span>
+                </button>
+                <span className="da-grow" />
+                <button type="button" className="da-primary-btn" aria-label={t('saveAndSend')}
+                  disabled={busy !== null || openItems.length === 0} onClick={() => { void run(true) }}>
+                  <Icon name="send" /><span>{sendLabel}</span>
+                </button>
+              </div>
             )}
+          </>
+        ) : null}
+      </div>
+    )
+  }
+
+  const renderComposer = (): ReactNode => {
+    if (mode !== 'annotate' || selected === null) return null
+    return (
+      <div className="da-composer" role="dialog" aria-label={t('note')}
+        style={{ left: placement.left, top: placement.top, width: placement.width }}>
+        <div className="da-composer-head">
+          <span className="da-mark-num" style={{ background: selected.color }}>{selectedNumber}</span>
+          <span className="da-composer-kind">{markKindLabel(selected)}</span>
+          {selected.anchor === undefined ? null : (
+            <span className="da-composer-anchor">
+              <Icon name="pin" /><span>{anchorHeadline(selected.anchor, messageLocale)}</span>
+            </span>
+          )}
+          <button type="button" className="da-icon-btn" aria-label={t('close')} title={t('close')}
+            onClick={() => { setSelectedId(null) }}>
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="da-intent-seg" role="group" aria-label={t('intentType')}>
+          {MARK_INTENTS.map(intent => (
+            <button key={intent} type="button"
+              className={`da-intent-btn da-intent-${intent}${markIntent(selected) === intent ? ' da-on' : ''}`}
+              aria-pressed={markIntent(selected) === intent} aria-label={t(INTENT_LABELS[intent])}
+              title={t(INTENT_LABELS[intent])}
+              onClick={() => { setMarkIntent(selected.id, intent) }}>
+              {t(INTENT_LABELS[intent])}
+            </button>
+          ))}
+        </div>
+        <textarea ref={composerTextRef} className="da-composer-text" value={selected.text ?? ''}
+          placeholder={t('notePlaceholder')}
+          onChange={(event) => { setMarkText(selected.id, event.target.value) }}
+          onKeyDown={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+            if (event.nativeEvent.isComposing) return
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              setSelectedId(null)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              setSelectedId(null)
+            }
+          }} />
+        <div className="da-composer-foot">
+          <button type="button" className="da-foot-btn da-danger" aria-label={t('delete')} title={t('delete')}
+            onClick={() => { removeMark(selected.id) }}>
+            <Icon name="trash" /><span className="da-foot-label">{t('delete')}</span>
+          </button>
+          <span className="da-grow" />
+          <span className="da-composer-hint">⏎ {t('noteDone')}</span>
+          <button type="button" className="da-primary-btn" onClick={() => { setSelectedId(null) }}>
+            <Icon name="check" /><span>{t('done')}</span>
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const renderShortcuts = (): ReactNode => {
+    if (!shortcutsOpen) return null
+    return (
+      <div className="da-modal-root">
+        <div className="da-modal" role="dialog" aria-label={t('shortcuts')}>
+          <div className="da-modal-head">
+            <h3>{t('shortcuts')}</h3>
+            <p>{t('shortcutsHint')}</p>
+          </div>
+          <div className="da-ks-group">{t('shortcutTools')}</div>
+          {tools.map(entry => (
+            <div key={entry.tool} className="da-ks-row">
+              <span>{t(entry.label)}</span><kbd>{entry.key}</kbd>
+            </div>
+          ))}
+          <div className="da-ks-group">{t('color')}</div>
+          <div className="da-ks-row"><span>{t('shortcutColor')}</span><kbd>1 – 5</kbd></div>
+          <div className="da-ks-group">{t('shortcutEdit')}</div>
+          <div className="da-ks-row"><span>{t('noteDone')}</span><kbd>Enter</kbd></div>
+          <div className="da-ks-row"><span>{t('noteNewline')}</span><kbd>Shift + Enter</kbd></div>
+          <div className="da-ks-row"><span>{t('shortcutCancel')}</span><kbd>Esc</kbd></div>
+          <div className="da-ks-row"><span>{t('delete')}</span><kbd>Delete</kbd></div>
+          <div className="da-ks-row"><span>{t('undo')}</span><kbd>⌘ Z</kbd></div>
+          <div className="da-ks-row"><span>{t('redo')}</span><kbd>⇧ ⌘ Z</kbd></div>
+          <div className="da-ks-group">{t('shortcutSendGroup')}</div>
+          <div className="da-ks-row"><span>{t('shortcutSend')}</span><kbd>⌘ Enter</kbd></div>
+          <div className="da-modal-foot">
+            <button type="button" className="da-primary-btn" onClick={() => { setShortcutsOpen(false) }}>
+              {t('shortcutsClose')}
+            </button>
           </div>
         </div>
       </div>
+    )
+  }
 
-      {mode !== 'annotate' ? null : (
-        <>
-          <div className="da-note">
-            <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12 }}>
-                {selected === null ? t('note') : `${t('note')} · ${selected.kind}`}
-              </span>
-              <textarea
-                value={selected?.text ?? ''}
-                placeholder={t('notePlaceholder')}
-                disabled={selected === null}
-                onChange={(event) => {
-                  if (selected !== null) setMarkText(selected.id, event.target.value)
-                }}
-              />
-            </label>
-            <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12 }}>{t('summary')}</span>
-              <textarea value={summary} placeholder={t('summaryPlaceholder')}
-                onChange={(event) => { writeSummary(event.target.value) }} />
-            </label>
-          </div>
-          <div className="da-marks">
-            <div style={{ fontSize: 11, opacity: 0.75 }}>{`${t('marks')} (${marks.length})`}</div>
-            {marks.length === 0 ? <div className="da-hint">{t('noMarks')}</div> : marks.map((mark, index) => (
-              <div className="da-mark" key={mark.id}>
-                <span className="da-mark-index">{index + 1}</span>
-                {markGlyph(mark)}
-                <button type="button" className="da-mark-text"
-                  style={{ background: 'transparent', border: 'none', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}
-                  onClick={() => { setSelectedId(mark.id) }}>
-                  {mark.text !== undefined && mark.text.trim() !== '' ? mark.text : t('emptyText')}
-                  {anchorName(mark) === '' ? '' : ` · ${t('anchor')}: ${anchorName(mark)}`}
-                </button>
-                <button type="button" className="da-mark-del" onClick={() => { removeMark(mark.id) }}>{t('delete')}</button>
+  return (
+    <div ref={rootRef} className={`da-root da-tier-${tier}`}>
+      {renderToolbar()}
+
+      {hostError === null ? null : <div className="da-status" data-tone="error">{`${t('readError')}${hostError}`}</div>}
+      {stale ? <div className="da-status" data-tone="error">{t(mediaType === 'text/html' ? 'htmlStale' : 'stale')}</div> : null}
+
+      <div className="da-main">
+        <div className="da-canvas" ref={canvasWrapRef}>
+          <div className="da-stage" ref={attachStage}
+            onScroll={() => { if (selectedId !== null) setPlacementVersion(version => version + 1) }}>
+            <div className="da-surface" style={surfaceStyle}>
+              <div style={{ ...figureStyle, position: 'relative' }}>
+                {figure?.kind === 'svg' ? (
+                  <div ref={figureHostRef} className="da-figure-host"
+                    onPointerMove={(event) => {
+                      if (mode !== 'annotate' || tool !== 'pick') return
+                      const anchor = svgAnchorAt(figureHostRef.current, size, event.clientX, event.clientY)
+                      setPickHover(anchor === undefined ? null : { bbox: anchor.bbox, label: anchorHeadline(anchor, messageLocale) })
+                    }}
+                    onPointerLeave={() => { if (mode === 'annotate' && tool === 'pick') setPickHover(null) }}
+                    onClick={(event) => {
+                      if (mode !== 'annotate' || tool !== 'pick') return
+                      const anchor = svgAnchorAt(figureHostRef.current, size, event.clientX, event.clientY)
+                      if (anchor !== undefined) createAnchoredMark(anchor)
+                    }}
+                    dangerouslySetInnerHTML={{ __html: figure.markup }} />
+                ) : figure?.kind === 'raster' ? (
+                  <img
+                    className="da-figure"
+                    src={figure.objectUrl}
+                    width={size?.width}
+                    height={size?.height}
+                    alt=""
+                    onLoad={(event) => {
+                      const image = event.currentTarget
+                      setFileRasterSize({ width: image.naturalWidth, height: image.naturalHeight })
+                    }}
+                  />
+                ) : figure?.kind === 'html' ? (
+                  // Same origin, scripts off: the body may read the frame's markup and
+                  // nothing inside it can run or reach anywhere. The overlay above
+                  // takes every pointer event, so the document is never navigated.
+                  <iframe
+                    ref={frameRef}
+                    className="da-html"
+                    data-tool={mode === 'annotate' ? tool : 'select'}
+                    title={t('htmlFrame')}
+                    sandbox="allow-same-origin"
+                    // The height the frame reported for its own content: until it
+                    // reports one, the surface is not there to draw on.
+                    style={{ width: figure.width, height: htmlHeight }}
+                  />
+                ) : null}
+                {size === null ? null : (
+                  <Canvas
+                    width={size.width}
+                    height={size.height}
+                    marks={marks}
+                    tool={mode === 'annotate' ? tool : 'select'}
+                    color={color}
+                    containerRef={figureHostRef}
+                    anchoring={isVector}
+                    anchorAtFigurePoint={figure?.kind === 'html' ? anchorAtFigurePoint : undefined}
+                    selectedId={selectedId}
+                    hoveredId={hoveredId}
+                    pickHover={pickHover}
+                    onSelect={setSelectedId}
+                    onAdd={addMark}
+                    onRemove={removeMark}
+                  />
+                )}
               </div>
-            ))}
+            </div>
           </div>
-        </>
-      )}
+
+          <div className="da-canvas-pill" role="group" aria-label={t('fitWidth')}>
+            <button type="button" className="da-pill-btn" aria-label={t('zoomOut')} title={t('zoomOut')}
+              onClick={() => { stepZoom(1 / 1.25) }}><Icon name="minus" /></button>
+            <button type="button" className="da-pill-pct" title={t('fitWidth')}
+              onClick={() => { setZoom('fit') }}>{Math.round(scale * 100)}%</button>
+            <button type="button" className="da-pill-btn" aria-label={t('zoomIn')} title={t('zoomIn')}
+              onClick={() => { stepZoom(1.25) }}><Icon name="plus" /></button>
+            <span className="da-vsep" />
+            <button type="button" className="da-pill-btn da-z-extra" aria-label={t('fitWidth')} title={t('fitWidth')}
+              onClick={() => { setZoom('fit') }}><Icon name="fit" /></button>
+            <button type="button" className="da-pill-btn da-pill-txt da-z-extra" aria-label={t('actual')} title={t('actual')}
+              onClick={() => { setZoom(1) }}>1:1</button>
+          </div>
+
+          {toast === null ? null : (
+            <div className="da-toast" data-tone={toast.tone} role="status" title={toast.text}>
+              <Icon name={toast.tone === 'error' ? 'alert' : toast.tone === 'ok' ? 'check' : 'pin'} />
+              <span>{toast.text}</span>
+            </div>
+          )}
+
+          {renderComposer()}
+        </div>
+
+        {renderTray()}
+      </div>
+
+      {renderShortcuts()}
     </div>
   )
 }

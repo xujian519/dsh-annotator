@@ -359,19 +359,20 @@ describe('the message the agent reads', () => {
   it('names the pages a document has, and where its annotated copy is', () => {
     const zh = buildAnnotationMessage(pagedDocument, pagedPaths, 'zh')
     expect(zh).toContain('（共 12 页，其中 2 页有标注，标注 3 处')
-    expect(zh).toContain('① 第 1 页 箭头 (1,1) → (2,2)：第一页')
-    expect(zh).toContain('② 第 3 页 矩形 (3,3)-(4,4)')
+    expect(zh).toContain('① [修改] 第 1 页 箭头 (1,1) → (2,2)\n- 说明：第一页')
+    expect(zh).toContain('② [修改] 第 3 页 矩形 (3,3)-(4,4)\n- 说明：（未写说明）')
     expect(zh).toContain('我的总体说明：标号要往左')
     const en = buildAnnotationMessage(pagedDocument, pagedPaths, 'en')
     expect(en).toContain('(12 pages, 2 pages marked, 3 marks')
     expect(en).toContain('page 3 rectangle')
+    expect(en).toContain('- note: (no note)')
     expect(en).toContain('annotated PDF: /w/report.pdf.annotated.pdf')
   })
 
   it('measures a single-surface figure instead of counting pages', () => {
     const zh = buildAnnotationMessage(document_, paths, 'zh')
     expect(zh).toContain('（图面 10×10，标注 1 处')
-    expect(zh).toContain('① 箭头 (1,1) → (2,2)：指错了')
+    expect(zh).toContain('① [修改] 箭头 (1,1) → (2,2)\n- 说明：指错了')
     expect(zh).not.toContain('带批注 PDF')
     expect(buildAnnotationMessage(document_, paths, 'en')).toContain('(figure 10x10, 1 marks')
   })
@@ -388,7 +389,7 @@ describe('the message the agent reads', () => {
     expect(zh).toContain('标注文件：/w/report.html.annot.json')
     // Nothing was flattened: there is no annotated image to point at.
     expect(zh).not.toContain('标注图：')
-    expect(zh).toContain('① 矩形 (10,20)-(60,90)（元素文字「第一段」，选择器 #s > p:nth-of-type(1)）：这段要改')
+    expect(zh).toContain('① [修改] 矩形 (10,20)-(60,90) → 元素文字「第一段」\n- 锚定：元素文字「第一段」 · 选择器 #s > p:nth-of-type(1)\n- 说明：这段要改')
     // The closing tells the agent where the marks really live and what to change.
     expect(zh).toContain('这份 HTML 的生成源')
     expect(zh).toContain('anchor.selector')
@@ -397,5 +398,12 @@ describe('the message the agent reads', () => {
     expect(en).toContain('annotation file: /w/report.html.annot.json')
     expect(en).toContain('selector #s > p:nth-of-type(1)')
     expect(en).toContain('the HTML source that generates this document')
+  })
+
+  it('leaves out the mark section when the document has no marks', () => {
+    const empty: AnnotationDocument = { ...document_, marks: [] }
+    const message = buildAnnotationMessage(empty, paths, 'zh')
+    expect(message).not.toContain('①')
+    expect(message.endsWith('请按上述标注逐条修复该附图（改生成源，不要涂改导出的位图）；未标注的部分保持不动，改完后逐条回应。')).toBe(true)
   })
 })

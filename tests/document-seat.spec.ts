@@ -162,8 +162,8 @@ describe('delivering the document', () => {
     expect(parts[1]?.name).toBe('report.pdf.p1.annotated.png')
     expect(parts[2]?.name).toBe('report.pdf.p3.annotated.png')
     // The message names every page of every mark, and where the annotated copy is.
-    expect(parts[3]?.text).toContain('① 第 1 页 矩形 (10,20)-(60,90)')
-    expect(parts[3]?.text).toContain('② 第 3 页 箭头 (1,2) → (3,4)：第三页')
+    expect(parts[3]?.text).toContain('① [修改] 第 1 页 矩形 (10,20)-(60,90)\n- 说明：（未写说明）')
+    expect(parts[3]?.text).toContain('② [修改] 第 3 页 箭头 (1,2) → (3,4)\n- 说明：第三页')
     expect(parts[3]?.text).toContain('带批注 PDF：/w/report.pdf.annotated.pdf')
   })
 
