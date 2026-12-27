@@ -66,7 +66,7 @@ export const STYLES = `
 .da-main{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0}
 .da-tier-rail .da-main{flex-direction:row}
 .da-canvas{position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0}
-.da-stage{position:relative;flex:1 1 auto;overflow:auto;min-height:0;background:var(--dsw-alias-bg-document-preview,transparent)}
+.da-stage{position:relative;flex:1 1 auto;overflow:auto;scrollbar-gutter:stable;min-height:0;background:var(--dsw-alias-bg-document-preview,transparent)}
 .da-surface{position:relative;margin:12px auto;transform-origin:top left;box-shadow:var(--dsw-elevation-prominent,none)}
 .da-figure{display:block;user-select:none;-webkit-user-drag:none}
 .da-html{display:block;border:0;background:#fff;pointer-events:none}

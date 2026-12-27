@@ -11,6 +11,13 @@ describe('the annotator stylesheet', () => {
     expect(document.querySelectorAll('style[data-dsh-annotator]')).toHaveLength(1)
   })
 
+  it('reserves the stage scrollbar gutter so fit-width pages cannot oscillate', () => {
+    // With classic scrollbars a fit-width page that just crosses the pane height
+    // makes the scrollbar appear/disappear on every ResizeObserver tick, toggling
+    // the stage's clientWidth and the page scale. A stable gutter pins the width.
+    expect(STYLES).toMatch(/\.da-stage\{[^}]*scrollbar-gutter:stable/)
+  })
+
   it('scopes every rule to the plugin prefix', () => {
     const selectors = [...STYLES.matchAll(/\.(da-[a-z-]+)/g)].map(match => match[1])
     expect(selectors.length).toBeGreaterThan(10)
