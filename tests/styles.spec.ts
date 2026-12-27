@@ -18,6 +18,10 @@ describe('the annotator stylesheet', () => {
     expect(STYLES).toMatch(/\.da-stage\{[^}]*scrollbar-gutter:stable/)
   })
 
+  it('shows the diagnostics toggle as active when the reader turned it on', () => {
+    expect(STYLES).toMatch(/\.da-foot-btn\.da-on\{/)
+  })
+
   it('scopes every rule to the plugin prefix', () => {
     const selectors = [...STYLES.matchAll(/\.(da-[a-z-]+)/g)].map(match => match[1])
     expect(selectors.length).toBeGreaterThan(10)

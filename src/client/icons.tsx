@@ -12,7 +12,7 @@ export type IconName =
   | 'view' | 'annotate' | 'select' | 'pick' | 'quote' | 'arrow' | 'rect' | 'ellipse' | 'pen' | 'text'
   | 'undo' | 'redo' | 'more' | 'minus' | 'plus' | 'fit'
   | 'copy' | 'save' | 'send' | 'check' | 'alert' | 'pin' | 'checkCircle' | 'rotate'
-  | 'chevronDown' | 'chevronUp' | 'trash' | 'x' | 'keyboard' | 'target' | 'panel'
+  | 'chevronDown' | 'chevronUp' | 'trash' | 'x' | 'keyboard' | 'target' | 'panel' | 'diagnose'
 
 /** Paths for one icon, in a 24×24 stroke grid. */
 const GLYPHS: Record<IconName, ReactNode> = {
@@ -47,6 +47,7 @@ const GLYPHS: Record<IconName, ReactNode> = {
   keyboard: <><rect x="2.5" y="6" width="19" height="12" rx="2.2" /><path d="M6.2 10h.01M10 10h.01M13.8 10h.01M17.6 10h.01M8 14.2h8" /></>,
   target: <><circle cx="12" cy="12" r="7.5" /><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4" /></>,
   panel: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.2" /><path d="M3.5 14.5h17" /></>,
+  diagnose: <><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" /><path d="M8.5 12h7M12 8.5v7" /></>,
 }
 
 /**

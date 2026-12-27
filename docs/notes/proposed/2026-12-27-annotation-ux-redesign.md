@@ -2,7 +2,7 @@
 
 Status: proposed
 
-> 进展：**P1（界面层，不改侧车契约）已实施**，见 [2026-12-27-annotation-ux-p1.md](../implemented/2026-12-27-annotation-ux-p1.md)；**P2（点选/引文、加性字段与发送-解决闭环）已实施**，见 [2026-12-27-annotation-ux-p2.md](../implemented/2026-12-27-annotation-ux-p2.md)；**P3 的 PDF 文本层锚定已实施**，见 [2026-12-27-pdf-text-layer-anchor.md](../implemented/2026-12-27-pdf-text-layer-anchor.md)，**Office 接入（doc/docx/ppt/pptx）已实施**，见 [2026-12-27-office-annotation.md](../implemented/2026-12-27-office-annotation.md)。P3 的元素诊断信息与 Markdown 接入仍待单独拍板。
+> 进展：**P1（界面层，不改侧车契约）已实施**，见 [2026-12-27-annotation-ux-p1.md](../implemented/2026-12-27-annotation-ux-p1.md)；**P2（点选/引文、加性字段与发送-解决闭环）已实施**，见 [2026-12-27-annotation-ux-p2.md](../implemented/2026-12-27-annotation-ux-p2.md)；**P3 的 PDF 文本层锚定已实施**，见 [2026-12-27-pdf-text-layer-anchor.md](../implemented/2026-12-27-pdf-text-layer-anchor.md)，**Office 接入（doc/docx/ppt/pptx）已实施**，见 [2026-12-27-office-annotation.md](../implemented/2026-12-27-office-annotation.md)，**元素诊断信息已实施**，见 [2026-12-27-element-diagnostics.md](../implemented/2026-12-27-element-diagnostics.md)。P3 的 Markdown 接入仍待单独拍板。
 
 原型：[`docs/prototypes/2026-12-27-annotation-redesign.html`](../../prototypes/2026-12-27-annotation-redesign.html)（单文件、离线可开，带「附图 SVG / PDF / HTML 报告」三个可交互演示面；顶部可切「300 窄 / 648 默认 / 960 宽 / 全屏」或拖动右栏左缘调宽，按 DSH 真实右栏宽度分档显示；`docs/` 不在构建与覆盖率门禁内）
 
@@ -115,7 +115,7 @@ HTML 的元素 / 引文条目直接给选择器与引文；PDF 条目带 `第 N 
 |---|---|---|
 | P1 界面层 | 宿主 chrome 下的图标工具栏（四档宽度 + rail）、编号徽标、内联说明气泡、托盘、toast、快捷键、结构化消息文案（仅用现有字段） | 在 300 / 459 / 460 / 559 / 560 / 648 / 820 / 960 / 全屏逐档走查无溢出；真浏览器跑通「打开 → 画/点 → 写说明 → 发送 → 会话出现新格式消息 + 附件」；现有侧车读写与测试不回归；`pnpm run check` 全绿 |
 | P2 锚点与闭环 | HTML/SVG 点选元素、HTML 选文字、intent/status/no/sentAt 加性字段、卡片解决/重发、合成图编号、store 校验更新 | 真机脚手架验证 HTML 沙箱内点选与选文字（见风险）；侧车用独立读取方校验新字段与旧文档兼容；负控制：错字段被 `readAnnotationDocument` 拒绝 |
-| P3 候选（各自单独拍板） | Markdown / Office 接入（已有提案 [`2026-09-28-office-and-text-annotation.md`](./2026-09-28-office-and-text-annotation.md)）、PDF 文本层锚定、元素选择器诊断信息（类/样式/层级） | 已实施：PDF 文本层锚定 + Office（doc/docx/ppt/pptx，见两条 implemented note）；仍待拍板：Markdown 接入、元素诊断信息（默认不带，保持消息简洁） |
+| P3 候选（各自单独拍板） | Markdown / Office 接入（已有提案 [`2026-09-28-office-and-text-annotation.md`](./2026-09-28-office-and-text-annotation.md)）、PDF 文本层锚定、元素选择器诊断信息（类/样式/层级） | 已实施：PDF 文本层锚定 + Office（doc/docx/ppt/pptx）+ 元素诊断信息（默认不进入消息，托盘页脚按需开启，见三条 implemented note）；仍待拍板：Markdown 接入 |
 
 按 §9：单元测试走真入口（真 jsdom、真 HTTP、真实指针/键盘事件）；新增分支纳入 per-file 100% 覆盖率；HTML 交互在真浏览器脚手架复验；合成图用独立渲染器看编号是否落在图内且不挡关键内容。
 
@@ -138,7 +138,7 @@ HTML 的元素 / 引文条目直接给选择器与引文；PDF 条目带 `第 N 
 1. **覆盖率成本**：内联气泡、托盘状态、元素点选/文字选择、撤销栈与字段校验都会带来新分支，per-file 100% 没有豁免；实现时必须把状态组合收敛成联合类型，避免不可达分支。
 2. **HTML 沙箱里的交互需先做一次真浏览器 spike**：点选靠父页对同源 iframe `contentDocument.elementFromPoint` 的命中测试，选文字靠框架内原生选区 + 父页读取 `getSelection()`；`sandbox="allow-same-origin"` 下应当可行，但必须按 §2.10 的禁区纪律（不加 `allow-scripts`、不放宽 CSP）先用真实 `lib/` 产物验证，再排进正式实现。
 3. **侧车加性字段**（属于 §8「改格式」）：需要更新 `store.ts` 校验、兼容旧文档与 Sati 读取，并按边界 JSON 校验纪律补负控制测试；要单独确认后再落 P2。
-4. **消息更长**：每条多了类型与锚点行；通过「无锚点不写锚定行、空说明写（未写说明）、不带 DOM/样式诊断」控制长度。
+4. **消息更长**：每条多了类型与锚点行；通过「无锚点不写锚定行、空说明写（未写说明）、元素诊断默认关闭按需开启」控制长度。
 5. **编号与状态只在侧车持久化后才有跨会话意义**：P1 未改侧车时，已发送/已解决只存在于当前页面内存，刷新后回到未发送；这是分期的已知限制，不做假持久化。
 6. **四档响应式带来的测试面**：工具栏/托盘在 full / compact / tiny / rail 四套布局都要进 100% per-file 覆盖率；把档位判断收成一个纯函数（宽 → 档），DOM 只读它，避免每个分支各判一次。真实 DSH 里对应 CSS container query，jsdom 不解析 container query，测试走注入档位的属性和真浏览器走查两条腿。
 7. **与宿主控件的关系**：文档头里的渲染器下拉、重载、外部打开、文件导航开关都归宿主；我们只做「查看 / 标注」这一个 body 内模式。切回内置查看器会卸载标注正文，未保存标注仍须先落盘（沿用现有「仅保存 / 发送」流程）。

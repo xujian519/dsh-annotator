@@ -155,6 +155,7 @@ export const STYLES = `
 .da-foot-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap}
 .da-foot-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary,inherit)}
 .da-foot-btn:disabled{opacity:.4;cursor:default}
+.da-foot-btn.da-on{background:var(--dsw-alias-button-ghost-active-fill,var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12)));color:var(--dsw-alias-brand-primary,currentColor)}
 .da-foot-btn.da-danger:hover:not(:disabled){color:var(--dsw-alias-label-error,var(--dsw-alias-state-error-primary,currentColor))}
 .da-foot-btn .da-ic{width:14px;height:14px}
 .da-primary-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 11px;border:0;border-radius:8px;background:var(--dsw-alias-brand-primary,var(--dsw-alias-label-primary,#111111));color:var(--dsw-alias-label-primary-foreground,#ffffff);font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}

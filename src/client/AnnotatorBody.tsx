@@ -287,6 +287,8 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const [trayOpen, setTrayOpen] = useState(true)
   const [resolvedOpen, setResolvedOpen] = useState(false)
   const [pickHover, setPickHover] = useState<{ readonly bbox: FigureBox; readonly label: string } | null>(null)
+  /** Whether copied/sent messages include the optional element diagnostics. */
+  const [includeDiagnostics, setIncludeDiagnostics] = useState(false)
   const [, setPlacementVersion] = useState(0)
 
   const notify = useCallback((text: string, tone: Tone): void => {
@@ -466,6 +468,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   }, [zoom, fitWidth, size])
 
   const activeMarks = useMemo(() => marks.filter(mark => markStatus(mark) !== 'resolved'), [marks])
+  const hasDiagnostics = useMemo(() => marks.some(mark => mark.anchor?.diagnostics !== undefined), [marks])
 
   const tier: PaneTier = paneTier(paneWidth <= 0 ? 600 : paneWidth)
 
@@ -696,6 +699,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
         pageImages: review === undefined ? [] : [{ page: 1, image: review }],
         annotatedPdf: undefined,
         locale: messageLocale,
+        includeDiagnostics,
       })
       setMarks(outgoingMarks)
       setToast({ tone: 'ok', text: `${t('sent')}${saved.annotationPath}` })
@@ -704,13 +708,13 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     } finally {
       setBusy(null)
     }
-  }, [activeMarks.length, address, buildDocument, exportPng, layer, marks, marks.length, messageLocale, notify, props.sessions, sessionId, size, t])
+  }, [activeMarks.length, address, buildDocument, exportPng, includeDiagnostics, layer, marks, marks.length, messageLocale, notify, props.sessions, sessionId, size, t])
 
   const copyMessage = useCallback((): void => {
     if (activeMarks.length === 0) return
-    void navigator.clipboard?.writeText(describeMarkList(marks, messageLocale))
+    void navigator.clipboard?.writeText(describeMarkList(marks, messageLocale, includeDiagnostics))
     notify(t('copied'), 'ok')
-  }, [activeMarks.length, marks, messageLocale, notify, t])
+  }, [activeMarks.length, includeDiagnostics, marks, messageLocale, notify, t])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -1016,6 +1020,14 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
                   disabled={busy !== null} onClick={() => { void run(false) }}>
                   <Icon name="save" /><span className="da-foot-label">{t('save')}</span>
                 </button>
+                {hasDiagnostics ? (
+                  <button type="button"
+                    className={`da-foot-btn da-diag-btn${includeDiagnostics ? ' da-on' : ''}`}
+                    aria-pressed={includeDiagnostics} aria-label={t('diagnosticsToggle')} title={t('diagnosticsToggle')}
+                    onClick={() => { setIncludeDiagnostics(on => !on) }}>
+                    <Icon name="diagnose" /><span className="da-foot-label">{t('diagnostics')}</span>
+                  </button>
+                ) : null}
                 <span className="da-grow" />
                 <button type="button" className="da-primary-btn" aria-label={t('saveAndSend')}
                   disabled={busy !== null || openItems.length === 0} onClick={() => { void run(true) }}>
