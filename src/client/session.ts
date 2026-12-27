@@ -96,6 +96,8 @@ export interface DeliveryInput {
   readonly annotatedPdf: Uint8Array | undefined
   /** Message language. */
   readonly locale: SummaryLocale
+  /** Whether the message includes the optional anchor diagnostics. */
+  readonly includeDiagnostics?: boolean | undefined
 }
 
 /**
@@ -103,12 +105,14 @@ export interface DeliveryInput {
  * @param document - the saved document.
  * @param paths - sidecar paths the Host wrote.
  * @param locale - message language.
+ * @param includeDiagnostics - whether element diagnostics are appended to each mark.
  * @returns the message text.
  */
 export function buildAnnotationMessage(
   document: AnnotationDocument,
   paths: DeliveredPaths,
   locale: SummaryLocale,
+  includeDiagnostics = false,
 ): string {
   const zh = locale === 'zh'
   const { figure, marks } = document
@@ -168,7 +172,7 @@ export function buildAnnotationMessage(
         : (zh
           ? '请按上述标注逐条修复该附图（改生成源，不要涂改导出的位图）；未标注的部分保持不动，改完后逐条回应。'
           : 'Fix the figure for each mark above (change the generating source, not the exported bitmap); leave unmarked parts untouched and answer mark by mark.')
-  const blocks = describeMarks(document, locale)
+  const blocks = describeMarks(document, locale, includeDiagnostics)
   const blockLines = blocks.length === 0 ? [] : [blocks.join('\n\n'), '']
   return [header, ...files, '', ...summary, ...blockLines, closing].join('\n')
 }
@@ -334,7 +338,7 @@ export async function deliverAnnotation(input: DeliveryInput): Promise<readonly 
     const hidden = input.pageImages.length - shown.length
     warnings.push(zh ? `另有 ${hidden} 页标注未附图，请看带批注 PDF。` : `${hidden} more annotated pages are not attached as images; see the annotated PDF.`)
   }
-  content.push({ type: 'text', text: buildAnnotationMessage(input.document, input.paths, input.locale) })
+  content.push({ type: 'text', text: buildAnnotationMessage(input.document, input.paths, input.locale, input.includeDiagnostics) })
   await promptSession(input.sessions, input.sessionId, session, content, 'the session refused the annotation message')
   return warnings
 }

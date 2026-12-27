@@ -10,6 +10,7 @@
  */
 
 import type { MarkAnchor } from '../shared/annotation'
+import { diagnosticsForElement } from './element-diagnostics'
 
 /** Element names removed outright before inlining. */
 const FORBIDDEN_ELEMENTS = ['script', 'foreignObject', 'iframe', 'audio', 'video', 'use', 'animate', 'set']
@@ -183,5 +184,6 @@ export function anchorAtPoint(
     ...(described.id === '' ? {} : { id: described.id }),
     ...(title === undefined || title === '' ? {} : { title }),
     ...(text === '' ? {} : { text }),
+    diagnostics: diagnosticsForElement(described),
   }
 }

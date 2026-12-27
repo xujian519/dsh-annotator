@@ -14,6 +14,7 @@
  * @module dsh-annotator/client/html-dom
  */
 import type { FigureBox, MarkAnchor } from '../shared/annotation'
+import { diagnosticsForElement } from './element-diagnostics'
 
 /**
  * Width every document is rendered at, in figure pixels.
@@ -191,6 +192,7 @@ export function anchorInDocument(document: Document | null | undefined, x: numbe
     ...(described.id === '' ? {} : { id: described.id }),
     ...(text === '' ? {} : { text }),
     selector: selectorFor(described, body),
+    diagnostics: diagnosticsForElement(described),
   }
 }
 
@@ -253,5 +255,6 @@ export function quoteAnchorInDocument(document_: Document | null | undefined): M
     selector: selectorFor(described, body),
     quote,
     rects,
+    diagnostics: diagnosticsForElement(described),
   }
 }

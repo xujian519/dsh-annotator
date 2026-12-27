@@ -51,6 +51,16 @@ export type AnchorKind = 'element' | 'text'
 /** Every anchor kind a stored anchor may declare. */
 export const ANCHOR_KINDS: readonly AnchorKind[] = ['element', 'text']
 
+/** Optional element diagnostics captured beside an element anchor. */
+export interface AnchorDiagnostics {
+  /** Class tokens on the element, in declaration order. */
+  readonly classes: readonly string[]
+  /** Selected computed style facts, formatted as `property: value`. */
+  readonly styles: readonly string[]
+  /** Ancestor chain from the root (`body` or `svg`) down to the element. */
+  readonly hierarchy: readonly string[]
+}
+
 /** What the mark landed on, when the surface exposes its own elements. */
 export interface MarkAnchor {
   /**
@@ -79,6 +89,8 @@ export interface MarkAnchor {
   readonly quote?: string
   /** Bounding boxes of each selected line, in figure pixels, for highlighting a quote. */
   readonly rects?: readonly FigureBox[]
+  /** Optional class/style/hierarchy facts, sent only when the reader opts in. */
+  readonly diagnostics?: AnchorDiagnostics
 }
 
 /** One annotation the user drew. */
@@ -342,6 +354,29 @@ export function anchorDetail(anchor: MarkAnchor, locale: SummaryLocale): string 
 }
 
 /**
+ * Render one anchor's optional diagnostics as one concise line fragment.
+ * @param anchor - the element the mark landed on.
+ * @param locale - language of the surrounding message.
+ * @returns the formatted diagnostics, or undefined when there is nothing to say.
+ */
+export function describeDiagnostics(anchor: MarkAnchor, locale: SummaryLocale): string | undefined {
+  const diagnostics = anchor.diagnostics
+  if (diagnostics === undefined) return undefined
+  const zh = locale === 'zh'
+  const parts: string[] = []
+  if (diagnostics.classes.length > 0) {
+    parts.push(zh ? `类 ${diagnostics.classes.join(' ')}` : `classes ${diagnostics.classes.join(' ')}`)
+  }
+  if (diagnostics.styles.length > 0) {
+    parts.push(zh ? `样式 ${diagnostics.styles.join('; ')}` : `styles ${diagnostics.styles.join('; ')}`)
+  }
+  if (diagnostics.hierarchy.length > 0) {
+    parts.push(zh ? `层级 ${diagnostics.hierarchy.join(' > ')}` : `hierarchy ${diagnostics.hierarchy.join(' > ')}`)
+  }
+  return parts.length === 0 ? undefined : parts.join(' · ')
+}
+
+/**
  * Name one intent the way the model-facing message spells it.
  * @param intent - the mark's intent.
  * @param locale - language of the surrounding message.
@@ -360,7 +395,7 @@ export function describeIntent(intent: MarkIntent, locale: SummaryLocale): strin
  * @param locale - language of the surrounding message.
  * @returns the mark's lines, without a trailing newline.
  */
-export function describeMark(mark: AnnotationMark, index: number, locale: SummaryLocale): string {
+export function describeMark(mark: AnnotationMark, index: number, locale: SummaryLocale, includeDiagnostics = false): string {
   const zh = locale === 'zh'
   const number = markNumber(mark, index)
   const marker = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'][number - 1] ?? `${number}.`
@@ -371,6 +406,8 @@ export function describeMark(mark: AnnotationMark, index: number, locale: Summar
   const target = anchor === undefined ? '' : ` → ${anchorHeadline(anchor, locale)}`
   const lines = [`${marker} [${describeIntent(markIntent(mark), locale)}] ${page}${describeShape(mark, locale)}${target}`]
   if (anchor !== undefined) lines.push(zh ? `- 锚定：${anchorDetail(anchor, locale)}` : `- anchor: ${anchorDetail(anchor, locale)}`)
+  const diagnostics = includeDiagnostics && anchor !== undefined ? describeDiagnostics(anchor, locale) : undefined
+  if (diagnostics !== undefined) lines.push(zh ? `- 诊断：${diagnostics}` : `- diagnostics: ${diagnostics}`)
   const note = mark.text !== undefined && mark.text.trim() !== ''
     ? (zh ? `- 说明：${mark.text.trim()}` : `- note: ${mark.text.trim()}`)
     : (zh ? '- 说明：（未写说明）' : '- note: (no note)')
@@ -384,11 +421,11 @@ export function describeMark(mark: AnnotationMark, index: number, locale: Summar
  * @param locale - language of the surrounding message.
  * @returns one line per mark.
  */
-export function describeMarks(document: AnnotationDocument, locale: SummaryLocale): string[] {
+export function describeMarks(document: AnnotationDocument, locale: SummaryLocale, includeDiagnostics = false): string[] {
   return document.marks
     .map((mark, index) => ({ mark, index }))
     .filter(entry => markStatus(entry.mark) !== 'resolved')
-    .map(entry => describeMark(entry.mark, entry.index, locale))
+    .map(entry => describeMark(entry.mark, entry.index, locale, includeDiagnostics))
 }
 
 /**
@@ -397,10 +434,10 @@ export function describeMarks(document: AnnotationDocument, locale: SummaryLocal
  * @param locale - language of the copied text.
  * @returns the blocks joined by a blank line.
  */
-export function describeMarkList(marks: readonly AnnotationMark[], locale: SummaryLocale): string {
+export function describeMarkList(marks: readonly AnnotationMark[], locale: SummaryLocale, includeDiagnostics = false): string {
   return marks
     .map((mark, index) => ({ mark, index }))
     .filter(entry => markStatus(entry.mark) !== 'resolved')
-    .map(entry => describeMark(entry.mark, entry.index, locale))
+    .map(entry => describeMark(entry.mark, entry.index, locale, includeDiagnostics))
     .join('\n\n')
 }

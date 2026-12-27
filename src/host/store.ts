@@ -17,6 +17,7 @@ import {
   ANNOTATION_VERSION_V2,
   MARK_INTENTS,
   MARK_STATUSES,
+  type AnchorDiagnostics,
   type AnchorKind,
   type AnnotationDocument,
   type AnnotationMark,
@@ -56,6 +57,12 @@ export const MAX_QUOTE_RECTS = 16
 /** Most missing font names one rendered-figure record keeps. */
 export const MAX_MISSING_FONTS = 32
 
+/** Most entries one diagnostics list may carry. */
+export const MAX_DIAGNOSTIC_ITEMS = 16
+
+/** Longest single diagnostic entry, in characters. */
+export const MAX_DIAGNOSTIC_CHARS = 120
+
 /** Kinds a mark may declare. */
 const MARK_KINDS: readonly MarkKind[] = ['arrow', 'rect', 'ellipse', 'pen', 'text']
 
@@ -88,6 +95,37 @@ function isBox(value: unknown): value is FigureBox {
 }
 
 /**
+ * Validate one diagnostics string list from the wire.
+ * @param value - candidate list.
+ * @param field - diagnostics field name, for error messages.
+ * @returns the capped list; throws when malformed.
+ */
+function readDiagnosticList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || value.length > MAX_DIAGNOSTIC_ITEMS || !value.every(entry => typeof entry === 'string')) {
+    throw new Error(`annotation mark anchor diagnostics ${field} must be an array of at most ${MAX_DIAGNOSTIC_ITEMS} strings`)
+  }
+  return value.map(entry => (entry as string).slice(0, MAX_DIAGNOSTIC_CHARS))
+}
+
+/**
+ * Validate one anchor's optional diagnostics from the wire.
+ * @param value - candidate diagnostics.
+ * @returns the capped diagnostics, or undefined when absent; throws when malformed.
+ */
+function readDiagnostics(value: unknown): AnchorDiagnostics | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('annotation mark anchor diagnostics must be an object')
+  }
+  const raw = value as Record<string, unknown>
+  return {
+    classes: readDiagnosticList(raw['classes'], 'classes'),
+    styles: readDiagnosticList(raw['styles'], 'styles'),
+    hierarchy: readDiagnosticList(raw['hierarchy'], 'hierarchy'),
+  }
+}
+
+/**
  * Validate one anchor from the wire.
  * @param value - candidate anchor.
  * @returns the anchor, or undefined when absent; throws when malformed.
@@ -114,6 +152,7 @@ function readAnchor(value: unknown): MarkAnchor | undefined {
     }
     rects = rawRects
   }
+  const diagnostics = readDiagnostics(raw['diagnostics'])
   const anchor: MarkAnchor = {
     tag: raw['tag'],
     bbox: raw['bbox'],
@@ -127,6 +166,7 @@ function readAnchor(value: unknown): MarkAnchor | undefined {
     ...(typeof raw['selector'] === 'string' ? { selector: raw['selector'].slice(0, MAX_SELECTOR_CHARS) } : {}),
     ...(quote === undefined ? {} : { quote: quote.slice(0, MAX_QUOTE_CHARS) }),
     ...(rects === undefined ? {} : { rects }),
+    ...(diagnostics === undefined ? {} : { diagnostics }),
   }
   return anchor
 }

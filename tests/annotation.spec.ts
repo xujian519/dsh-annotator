@@ -11,6 +11,7 @@ import {
   anchorHeadline,
   annotatedPages,
   describeAnchorParts,
+  describeDiagnostics,
   describeFigureScope,
   describeIntent,
   describeMark,
@@ -159,6 +160,53 @@ describe('document validation', () => {
       anchor: { tag: 'p', bbox: [0, 0, 1, 1], quote: '字'.repeat(500) },
     }))
     expect(defined(defined(capped.marks[0]).anchor).quote).toHaveLength(400)
+  })
+
+  it('validates and caps optional element diagnostics', () => {
+    const withAnchor = (anchor: unknown): unknown => ({
+      ...document_,
+      marks: [{ id: 'x', kind: 'pen', color: '#000', points: [[0, 0]], anchor }],
+    })
+    const diagnostics = {
+      classes: Array.from({ length: 12 }, (_, i) => `c${i}`),
+      styles: ['display: block', 'x'.repeat(200)],
+      hierarchy: Array.from({ length: 8 }, () => 'div'),
+    }
+    const parsed = readAnnotationDocument(withAnchor({ tag: 'p', bbox: [0, 0, 1, 1], diagnostics }))
+    const stored = defined(defined(parsed.marks[0]).anchor).diagnostics
+    expect(stored?.classes).toHaveLength(12)
+    expect(stored?.classes[0]).toBe('c0')
+    expect(stored?.styles).toEqual(['display: block', 'x'.repeat(120)])
+    expect(stored?.hierarchy).toHaveLength(8)
+    const kept = readAnnotationDocument(withAnchor({
+      tag: 'p', bbox: [0, 0, 1, 1], diagnostics: { classes: ['lead'], styles: [], hierarchy: ['body', 'p#lead'] },
+    }))
+    expect(defined(defined(kept.marks[0]).anchor).diagnostics).toEqual({
+      classes: ['lead'], styles: [], hierarchy: ['body', 'p#lead'],
+    })
+  })
+
+  it('rejects malformed diagnostics field by field', () => {
+    const withAnchor = (anchor: unknown): unknown => ({
+      ...document_,
+      marks: [{ id: 'x', kind: 'pen', color: '#000', points: [[0, 0]], anchor }],
+    })
+    const base = { tag: 'p', bbox: [0, 0, 1, 1] }
+    for (const diagnostics of ['none', null, [], 7]) {
+      expect(() => readAnnotationDocument(withAnchor({ ...base, diagnostics }))).toThrow(/diagnostics must be an object/)
+    }
+    const list = (field: string, value: unknown): unknown => ({ ...base, diagnostics: { classes: [], styles: [], hierarchy: [], [field]: value } })
+    expect(() => readAnnotationDocument(withAnchor({ ...base, diagnostics: { styles: [], hierarchy: [] } })))
+      .toThrow(/diagnostics classes must be an array/)
+    expect(() => readAnnotationDocument(withAnchor({ ...base, diagnostics: { classes: [], hierarchy: [] } })))
+      .toThrow(/diagnostics styles must be an array/)
+    expect(() => readAnnotationDocument(withAnchor({ ...base, diagnostics: { classes: [], styles: [] } })))
+      .toThrow(/diagnostics hierarchy must be an array/)
+    for (const field of ['classes', 'styles', 'hierarchy']) {
+      expect(() => readAnnotationDocument(withAnchor(list(field, 'none')))).toThrow(/must be an array/)
+      expect(() => readAnnotationDocument(withAnchor(list(field, Array.from({ length: 17 }, () => 'x'))))).toThrow(/at most 16 strings/)
+      expect(() => readAnnotationDocument(withAnchor(list(field, ['ok', 7])))).toThrow(/must be an array/)
+    }
   })
 
   it('rejects malformed P2 fields field by field', () => {
@@ -671,6 +719,39 @@ describe('model-facing summary', () => {
     expect(withAnchor({ tag: 'text', text: '导柱', bbox: [0, 0, 1, 1] })).toContain('- 锚定：元素文字「导柱」')
     expect(withAnchor({ tag: 'g', title: '102', bbox: [0, 0, 1, 1] })).toContain('- 锚定：元素标题「102」')
     expect(withAnchor(undefined)).toBe('① [修改] 矩形 (0,0)-(1,1)\n- 说明：（未写说明）')
+  })
+
+  it('formats element diagnostics only when the reader opts in', () => {
+    const diagnostics = {
+      classes: ['lead', 'big'],
+      styles: ['display: block', 'font-size: 14px'],
+      hierarchy: ['body', 'section#s', 'p#lead.lead.big'],
+    }
+    const mark: AnnotationMark = {
+      id: 'd1', kind: 'rect', color: '#e03131', points: [[0, 0], [10, 10]], text: '这里改',
+      anchor: { tag: 'p', bbox: [0, 0, 10, 10], id: 'lead', diagnostics },
+    }
+    const anchor = defined(mark.anchor)
+    const detail = '类 lead big · 样式 display: block; font-size: 14px · 层级 body > section#s > p#lead.lead.big'
+    expect(describeDiagnostics(anchor, 'zh')).toBe(detail)
+    expect(describeDiagnostics(anchor, 'en')).toBe('classes lead big · styles display: block; font-size: 14px · hierarchy body > section#s > p#lead.lead.big')
+    expect(describeDiagnostics({ tag: 'p', bbox: [0, 0, 1, 1] }, 'zh')).toBeUndefined()
+    expect(describeDiagnostics({ tag: 'p', bbox: [0, 0, 1, 1], diagnostics: { classes: [], styles: [], hierarchy: [] } }, 'zh')).toBeUndefined()
+    expect(describeDiagnostics({ tag: 'p', bbox: [0, 0, 1, 1], diagnostics: { classes: ['a'], styles: [], hierarchy: [] } }, 'zh')).toBe('类 a')
+    expect(describeDiagnostics({ tag: 'p', bbox: [0, 0, 1, 1], diagnostics: { classes: [], styles: ['display: block'], hierarchy: [] } }, 'en')).toBe('styles display: block')
+    expect(describeDiagnostics({ tag: 'p', bbox: [0, 0, 1, 1], diagnostics: { classes: [], styles: [], hierarchy: ['body'] } }, 'zh')).toBe('层级 body')
+    expect(describeDiagnostics({ tag: 'p', bbox: [0, 0, 1, 1], diagnostics: { classes: [], styles: [], hierarchy: ['body'] } }, 'en')).toBe('hierarchy body')
+    expect(describeDiagnostics({ tag: 'p', bbox: [0, 0, 1, 1], diagnostics: { classes: [], styles: ['display: block'], hierarchy: [] } }, 'zh')).toBe('样式 display: block')
+    expect(describeMark(mark, 0, 'zh')).not.toContain('诊断')
+    expect(describeMark(mark, 0, 'zh', true))
+      .toBe(`① [修改] 矩形 (0,0)-(10,10) → id=lead\n- 锚定：id=lead\n- 诊断：${detail}\n- 说明：这里改`)
+    expect(describeMark(mark, 0, 'en', true)).toContain('- diagnostics: classes lead big')
+    const plain: AnnotationMark = { ...mark, anchor: { tag: 'p', bbox: [0, 0, 10, 10] } }
+    expect(describeMark(plain, 0, 'zh', true)).not.toContain('诊断')
+    const unanchored: AnnotationMark = { id: 'u', kind: 'rect', color: '#000', points: [[0, 0], [1, 1]] }
+    expect(describeMark(unanchored, 0, 'zh', true)).toBe('① [修改] 矩形 (0,0)-(1,1)\n- 说明：（未写说明）')
+    expect(describeMarks({ ...document_, marks: [mark] }, 'zh', true)[0]).toContain('- 诊断：')
+    expect(describeMarkList([mark], 'en', true)).toContain('- diagnostics: classes lead big')
   })
 
   it('joins a mark list for the copy action, and answers empty for no marks', () => {

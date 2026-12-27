@@ -94,6 +94,7 @@ describe('naming what a mark landed on', () => {
       bbox: [0, 50, 600, 50],
       text: 'second paragraph',
       selector: '#s > p:nth-of-type(2)',
+      diagnostics: { classes: [], styles: [], hierarchy: ['body', 'section#s', 'p'] },
     } satisfies MarkAnchor)
     expect(anchorInDocument(doc, 300, 300)).toEqual({
       tag: 'section',
@@ -101,6 +102,7 @@ describe('naming what a mark landed on', () => {
       id: 's',
       text: 'first second paragraph',
       selector: '#s',
+      diagnostics: { classes: [], styles: [], hierarchy: ['body', 'section#s'] },
     } satisfies MarkAnchor)
     // A point nothing paints over names no element: a mark on empty page area
     // carries its note and its coordinates, and no locator.
@@ -124,6 +126,7 @@ describe('naming what a mark landed on', () => {
       bbox: [0, 0, 400, 40],
       text: 'the bold word',
       selector: 'body > article:nth-of-type(1) > p:nth-of-type(1)',
+      diagnostics: { classes: [], styles: [], hierarchy: ['body', 'article', 'p'] },
     } satisfies MarkAnchor)
   })
 
@@ -135,6 +138,7 @@ describe('naming what a mark landed on', () => {
       bbox: [0, 0, 90, 20],
       text: 'bare text',
       selector: 'body > span:nth-of-type(1)',
+      diagnostics: { classes: [], styles: [], hierarchy: ['body', 'span'] },
     } satisfies MarkAnchor)
   })
 
@@ -156,6 +160,7 @@ describe('naming what a mark landed on', () => {
       id: 'lead',
       text: 'bold',
       selector: '#lead',
+      diagnostics: { classes: [], styles: [], hierarchy: ['body', 'p', 'b#lead'] },
     } satisfies MarkAnchor)
   })
 
@@ -166,6 +171,7 @@ describe('naming what a mark landed on', () => {
       tag: 'img',
       bbox: [0, 0, 120, 60],
       selector: 'body > img:nth-of-type(1)',
+      diagnostics: { classes: [], styles: [], hierarchy: ['body', 'img'] },
     } satisfies MarkAnchor)
   })
 
@@ -233,7 +239,13 @@ describe('quoting selected text in a rendered document', () => {
   }
 
   function withView(doc: Document, sel: unknown): Document {
-    Object.defineProperty(doc, 'defaultView', { configurable: true, value: { getSelection: () => sel } })
+    Object.defineProperty(doc, 'defaultView', {
+      configurable: true,
+      value: {
+        getSelection: () => sel,
+        getComputedStyle: () => ({ getPropertyValue: (property: string) => (property === 'display' ? 'block' : '') }),
+      },
+    })
     return doc
   }
 
@@ -279,6 +291,7 @@ describe('quoting selected text in a rendered document', () => {
       selector: '#p1',
       quote: '第一句 第二句',
       rects: [[10, 20, 80, 16], [10, 36, 50, 16]],
+      diagnostics: { classes: [], styles: ['display: block'], hierarchy: ['body', 'article#a', 'p#p1'] },
     } satisfies MarkAnchor)
   })
 

@@ -9,6 +9,7 @@ import {
   type FileUploadLike,
   type SessionsLike,
 } from '../src/client/session'
+import { defined } from './dom'
 
 const document_: AnnotationDocument = {
   version: ANNOTATION_VERSION,
@@ -421,6 +422,49 @@ describe('the message the agent reads', () => {
     expect(en).toContain('annotation file: /w/report.html.annot.json')
     expect(en).toContain('selector #s > p:nth-of-type(1)')
     expect(en).toContain('the HTML source that generates this document')
+  })
+
+  it('includes element diagnostics in copied and sent text only when asked', async () => {
+    const withDiagnostics: AnnotationDocument = {
+      ...htmlDocument,
+      marks: [{
+        ...defined(htmlDocument.marks[0]),
+        anchor: {
+          tag: 'p',
+          bbox: [0, 0, 1024, 200],
+          id: 'lead',
+          selector: '#lead',
+          diagnostics: { classes: ['lead', 'big'], styles: ['display: block'], hierarchy: ['body', 'section#s', 'p#lead'] },
+        },
+      }],
+    }
+    const quiet = buildAnnotationMessage(withDiagnostics, htmlPaths, 'zh')
+    expect(quiet).not.toContain('诊断')
+    expect(buildAnnotationMessage(withDiagnostics, htmlPaths, 'zh', true))
+      .toContain('- 诊断：类 lead big · 样式 display: block · 层级 body > section#s > p#lead')
+    expect(buildAnnotationMessage(withDiagnostics, htmlPaths, 'en', true))
+      .toContain('- diagnostics: classes lead big · styles display: block · hierarchy body > section#s > p#lead')
+    const stub = stubSessions()
+    await deliverAnnotation({
+      ...delivery(),
+      sessions: stub.sessions,
+      document: withDiagnostics,
+      paths: htmlPaths,
+      pageImages: [],
+      includeDiagnostics: true,
+    })
+    const sent = defined(stub.prompts[0]).find(part => part.type === 'text')?.text ?? ''
+    expect(sent).toContain('- 诊断：')
+    const quietStub = stubSessions()
+    await deliverAnnotation({
+      ...delivery(),
+      sessions: quietStub.sessions,
+      document: withDiagnostics,
+      paths: htmlPaths,
+      pageImages: [],
+    })
+    const sentQuiet = defined(quietStub.prompts[0]).find(part => part.type === 'text')?.text ?? ''
+    expect(sentQuiet).not.toContain('诊断')
   })
 
   it('leaves out the mark section when the document has no marks', () => {

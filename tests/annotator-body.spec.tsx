@@ -977,7 +977,7 @@ describe('a rendered document', () => {
     expect(body.reviewImage).toBeUndefined()
     expect(body.annotatedPdf).toBeUndefined()
     expect(body.annotation?.figure).toMatchObject({ mediaType: 'text/html', width: 1024, height: 1843 })
-    expect(body.annotation?.marks[0]?.anchor).toEqual({
+    expect(body.annotation?.marks[0]?.anchor).toMatchObject({
       tag: 'p',
       id: 'lead',
       text: '第一段',
@@ -985,7 +985,9 @@ describe('a rendered document', () => {
       // locator a reader of the source can resolve without counting siblings.
       selector: '#lead',
       bbox: [0, 0, 1024, 200],
+      diagnostics: { classes: [], hierarchy: ['body', 'section#s', 'p#lead'] },
     })
+    expect(body.annotation?.marks[0]?.anchor?.diagnostics?.styles.length).toBeGreaterThan(0)
     expect(document.body.textContent).toContain(`${zh.saved}${HTML_PATH}.annot.json`)
   })
 
@@ -1513,6 +1515,54 @@ describe('P2 closed loop: picking, quoting, intent and status', () => {
     expect(defined(document.querySelector('.da-mark-sum')).textContent).toContain(zh.kindElement)
   })
 
+  it('includes element diagnostics in copy and send only when the reader opts in', async () => {
+    const { sessions, prompts } = stubSessions()
+    const result = await svgBody({}, { sessions })
+    mounted = result
+    const host = defined(document.querySelector('.da-figure-host')) as HTMLElement
+    const text = defined(host.querySelector('text'))
+    stubRect(host, { left: 0, top: 0, width: 200, height: 100 })
+    stubRect(text, { left: 10, top: 5, width: 60, height: 20 })
+    // A plain shape carries no element anchor, so no diagnostics control appears.
+    expect(maybeButton(document.body, zh.diagnosticsToggle)).toBeUndefined()
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.toolPick))
+    await fire(host, new MouseEvent('click', { bubbles: true, clientX: 20, clientY: 10 }))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+    const before = button(document.body, zh.diagnosticsToggle)
+    expect(before.getAttribute('aria-pressed')).toBe('false')
+
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn(async (_text: string) => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await click(button(document.body, zh.copyMessage))
+      expect((writeText.mock.calls[0]?.[0] as string)).not.toContain('诊断')
+      await click(button(document.body, zh.diagnosticsToggle))
+      expect(button(document.body, zh.diagnosticsToggle).getAttribute('aria-pressed')).toBe('true')
+      await click(button(document.body, zh.copyMessage))
+      const copied = writeText.mock.calls[1]?.[0] as string
+      expect(copied).toContain('- 诊断：')
+      expect(copied).toContain('层级 svg.da-figure > text')
+      await click(button(document.body, zh.saveAndSend))
+      const parts = defined(prompts[0]) as { readonly type: string; readonly text?: string }[]
+      const sent = parts.map(part => part.text ?? '').join('\n')
+      expect(sent).toContain('- 诊断：')
+      expect(sent).toContain('层级 svg.da-figure > text')
+      const post = result.calls.find(call => call.init?.method === 'POST')
+      const body = postBody(post) as { annotation: { marks: { anchor?: MarkAnchor }[] } }
+      expect(body.annotation.marks[0]?.anchor?.diagnostics?.hierarchy).toEqual(['svg.da-figure', 'text'])
+      // Turning the option back off keeps diagnostics out of the copied text.
+      await click(button(document.body, zh.diagnosticsToggle))
+      expect(button(document.body, zh.diagnosticsToggle).getAttribute('aria-pressed')).toBe('false')
+      await click(button(document.body, zh.copyMessage))
+      expect((writeText.mock.calls[2]?.[0] as string)).not.toContain('诊断')
+    } finally {
+      if (descriptor === undefined) delete (navigator as unknown as { clipboard?: unknown }).clipboard
+      else Object.defineProperty(navigator, 'clipboard', descriptor)
+    }
+  })
+
   it('picks an element inside a rendered document and updates the hover highlight', async () => {
     const result = { ...(await (async () => {
       // Mount through the same helpers as the rendered-document block below.
@@ -1569,7 +1619,13 @@ describe('P2 closed loop: picking, quoting, intent and status', () => {
       getRangeAt: () => range,
       removeAllRanges: () => { removed += 1 },
     }
-    Object.defineProperty(doc, 'defaultView', { configurable: true, value: { getSelection: () => selection } })
+    Object.defineProperty(doc, 'defaultView', {
+      configurable: true,
+      value: {
+        getSelection: () => selection,
+        getComputedStyle: () => ({ getPropertyValue: (property: string) => (property === 'display' ? 'block' : '') }),
+      },
+    })
     await fire(doc, new MouseEvent('mouseup', { bubbles: true }))
     expect(removed).toBe(1)
     expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
