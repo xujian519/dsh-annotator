@@ -322,13 +322,13 @@ async function callRoute(
 }
 
 describe('annotation route edge cases', () => {
-  // An `absolute`-scope address carries the path verbatim, so an absolute path
-  // shows up as a doubled slash after the scope.
-  const absoluteAddress = (): string => `dsh-resource://file/absolute/${directory}/fig1.svg`
+  // An `absolute`-scope address drops the leading `/` of a POSIX path, so the
+  // scope already ends at the slash before the path's first segment.
+  const absoluteAddress = (name: string): string => `dsh-resource://file/absolute${directory}/${name}`
 
   it('resolves an absolute address without consulting any Session', async () => {
     const answer = await callRoute({ sessionCwd: async () => undefined }, {
-      url: `/dsh-annotator/annotation?address=${encodeURIComponent(absoluteAddress())}`,
+      url: `/dsh-annotator/annotation?address=${encodeURIComponent(absoluteAddress('fig1.svg'))}`,
     })
     expect(answer.status).toBe(200)
     expect(answer.body['figure']).toMatchObject({ path: join(directory, 'fig1.svg') })
@@ -352,7 +352,7 @@ describe('annotation route edge cases', () => {
     // The suffix check runs first, so the directory has to look like a figure.
     await mkdir(join(directory, 'not-a-file.png'))
     const answer = await callRoute({ sessionCwd: async () => CWD }, {
-      url: `/dsh-annotator/annotation?address=${encodeURIComponent(`dsh-resource://file/absolute/${directory}/not-a-file.png`)}`,
+      url: `/dsh-annotator/annotation?address=${encodeURIComponent(absoluteAddress('not-a-file.png'))}`,
     })
     expect(answer.status).toBe(404)
     expect(answer.body['error']).toContain('not a regular file')
@@ -379,7 +379,7 @@ describe('annotation route edge cases', () => {
     const answer = await callRoute({ sessionCwd: async () => CWD }, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ address: 'dsh-resource://file/absolute//tmp/gone.svg', annotation: document_ }),
+      body: JSON.stringify({ address: 'dsh-resource://file/absolute/tmp/gone.svg', annotation: document_ }),
     })
     expect(answer.status).toBe(404)
     expect(answer.body['error']).toContain('no such figure')
@@ -389,7 +389,7 @@ describe('annotation route edge cases', () => {
     const answer = await callRoute({ sessionCwd: async () => CWD }, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ address: absoluteAddress(), annotation: document_, reviewImage: '' }),
+      body: JSON.stringify({ address: absoluteAddress('fig1.svg'), annotation: document_, reviewImage: '' }),
     })
     expect(answer.status).toBe(200)
     expect(answer.body['reviewPath']).toBeNull()
@@ -402,7 +402,7 @@ describe('annotation route edge cases', () => {
     const answer = await callRoute({ sessionCwd: async () => CWD }, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ address: absoluteAddress(), annotation: document_, reviewImage: encoded }),
+      body: JSON.stringify({ address: absoluteAddress('fig1.svg'), annotation: document_, reviewImage: encoded }),
     })
     expect(answer.status).toBe(413)
     expect(answer.body['error']).toContain('too large')
@@ -418,12 +418,12 @@ describe('annotation route edge cases', () => {
     expect(answer.body['error']).toBe('backend exploded')
   })
 
-  it('refuses a relative path that no Session is named for at all', async () => {
+  it('refuses an address on a non-local execution host', async () => {
     const answer = await callRoute({ sessionCwd: async () => CWD }, {
-      url: `/dsh-annotator/annotation?address=${encodeURIComponent('dsh-resource://file/absolute/fig1.svg')}`,
+      url: `/dsh-annotator/annotation?address=${encodeURIComponent('dsh-resource://file/session/s1/fig1.svg?host=worker-1')}`,
     })
     expect(answer.status).toBe(404)
-    expect(answer.body['error']).toContain('cannot resolve')
+    expect(answer.body['error']).toContain('non-local host: worker-1')
   })
 
   it('answers a request that names neither method nor URL', async () => {

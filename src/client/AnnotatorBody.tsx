@@ -196,8 +196,8 @@ type LoadedFigure =
  */
 export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const address = props.resourceAddress ?? ''
-  // One parser for both halves: it already tolerates malformed escapes, which a
-  // hand-rolled `decodeURIComponent` here would throw on.
+  // One parser for both halves: a malformed escape rejects the address instead
+  // of throwing here.
   const parsedAddress = parseFileAddress(address)
   const mediaType = figureMediaType(parsedAddress?.path ?? '')
   const isVector = mediaType === 'image/svg+xml'
@@ -205,7 +205,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     (key: string, vars?: TranslateVars): string => resolveTranslate(props, key, vars),
     [props.t, props.localeId],
   )
-  const sessionId = props.sessionId ?? parsedAddress?.sessionId
+  const sessionId = props.sessionId ?? (parsedAddress?.scope === 'session' ? parsedAddress.sessionId : undefined)
   const messageLocale: SummaryLocale = (props.localeId ?? 'zh').startsWith('en') ? 'en' : 'zh'
 
   const rootRef = useRef<HTMLDivElement | null>(null)

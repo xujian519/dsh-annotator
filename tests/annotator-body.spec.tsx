@@ -12,7 +12,7 @@ import { defined, stubRasterizer, stubRect } from './dom'
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text x="10" y="20">102</text></svg>'
 const SVG_ADDRESS = 'dsh-resource://file/session/s1/fig.svg'
-const ABSOLUTE_ADDRESS = 'dsh-resource://file/absolute//w/fig.svg'
+const ABSOLUTE_ADDRESS = 'dsh-resource://file/absolute/w/fig.svg'
 
 /** The inline figure's bytes. */
 function svgBytes(): Uint8Array {
@@ -289,15 +289,13 @@ describe('addresses', () => {
     expect(document.body.textContent).toContain(zh.unsupported)
   })
 
-  it('keeps a session id whose percent escapes are malformed', async () => {
-    const { sessions, prompts } = stubSessions()
-    const result = await svgBody({ annotation: saved }, {
-      sessions,
+  it('refuses an address whose percent escapes are malformed', async () => {
+    stubFetch()
+    mounted = await mountBody({
+      content: { kind: 'bytes', data: svgBytes() },
       resourceAddress: 'dsh-resource://file/session/%ZZ/fig.svg',
     })
-    mounted = result
-    await click(button(document.body, zh.saveAndSend))
-    expect(prompts).toHaveLength(1)
+    expect(document.body.textContent).toContain(zh.unsupported)
   })
 })
 

@@ -86,7 +86,7 @@ afterEach(() => {
 })
 
 describe('OfficeAnnotatorBody', () => {
-  it('shows loading without a request, then converts and hands the byte content and rendering facts to the PDF body', async () => {
+  it('shows loading without a request, then resolves the relative source path, converts, and hands the byte content and rendering facts to the PDF body', async () => {
     await mount(props({ content: undefined, resourceAddress: undefined }))
     expect(host?.textContent).toContain(zh.officeLoading)
     act(() => { root?.unmount() })
@@ -97,9 +97,11 @@ describe('OfficeAnnotatorBody', () => {
       expect(signal?.aborted).toBe(false)
       return new Promise<OfficeRenderResult>((resolve) => { finish = resolve })
     })
+    const load = vi.fn(async () => ({ path: '/w/a.docx', mediaType: 'application/msword', sha256: 'a'.repeat(64), annotation: null }))
     await mount(props({
       content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'],
       renderOffice,
+      seat: { ...seat, load },
       scrollportRef: () => {},
     }))
     expect(host?.textContent).toContain(zh.officeLoading)
@@ -108,7 +110,8 @@ describe('OfficeAnnotatorBody', () => {
       await Promise.resolve()
     })
     await settle()
-    expect(renderOffice).toHaveBeenCalledWith('s1', 'doc.docx', expect.any(AbortSignal))
+    expect(load).toHaveBeenCalledWith('dsh-resource://file/session/s1/doc.docx', expect.any(AbortSignal))
+    expect(renderOffice).toHaveBeenCalledWith('s1', '/w/a.docx', expect.any(AbortSignal))
     expect(req.loaded).toHaveBeenCalledWith('v1')
     const passed = defined(lazy.props)
     expect(passed.content).toEqual({ kind: 'bytes', data: new Uint8Array([1, 2, 3]) })
@@ -127,13 +130,16 @@ describe('OfficeAnnotatorBody', () => {
   it('uses the injected session id for an absolute address and reports the retry button', async () => {
     const req = request()
     const renderOffice = vi.fn(async (): Promise<OfficeRenderResult> => ({ ok: false, error: { code: 'unavailable', message: 'no converter' } }))
+    const load = vi.fn()
     await mount(props({
       content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'],
       renderOffice,
-      resourceAddress: 'dsh-resource://file/absolute//w/absolute.docx',
+      seat: { ...seat, load },
+      resourceAddress: 'dsh-resource://file/absolute/w/absolute.docx',
       sessionId: 'fallback-session',
     }))
     await settle()
+    expect(load).not.toHaveBeenCalled()
     expect(renderOffice).toHaveBeenCalledWith('fallback-session', '/w/absolute.docx', expect.any(AbortSignal))
     expect(host?.textContent).toContain(zh.officeUnavailable)
     expect(req.failed).toHaveBeenCalledTimes(1)
@@ -193,6 +199,58 @@ describe('OfficeAnnotatorBody', () => {
     expect(renderOffice).not.toHaveBeenCalled()
     expect(req.failed).toHaveBeenCalledTimes(1)
     expect(host?.textContent).toContain(zh.officeUnavailable)
+  })
+
+  it('refuses an address on a non-local host before resolving or converting it', async () => {
+    const req = request()
+    const renderOffice = vi.fn()
+    const load = vi.fn()
+    await mount(props({
+      content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'],
+      renderOffice,
+      seat: { ...seat, load },
+      resourceAddress: 'dsh-resource://file/session/s1//w/absolute.docx?host=worker-1',
+    }))
+    await settle()
+    expect(load).not.toHaveBeenCalled()
+    expect(renderOffice).not.toHaveBeenCalled()
+    expect(req.failed).toHaveBeenCalledTimes(1)
+    expect(host?.textContent).toContain(zh.officeUnavailable)
+  })
+
+  it('reports a failed path resolution without calling the converter', async () => {
+    const req = request()
+    const renderOffice = vi.fn()
+    await mount(props({
+      content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'],
+      renderOffice,
+      seat: { ...seat, load: async () => { throw new Error('no such figure') } },
+    }))
+    await settle()
+    expect(renderOffice).not.toHaveBeenCalled()
+    expect(req.failed).toHaveBeenCalledTimes(1)
+    expect(host?.textContent).toContain(`${zh.officeFailed}no such figure`)
+  })
+
+  it('ignores a path resolution that settles after the body is gone', async () => {
+    const req = request()
+    let resolveLoad: ((value: Awaited<ReturnType<DocumentSeat['load']>>) => void) | undefined
+    const renderOffice = vi.fn()
+    await mount(props({
+      content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'],
+      renderOffice,
+      seat: { ...seat, load: () => new Promise((resolve) => { resolveLoad = resolve }) },
+    }))
+    await settle()
+    act(() => { root?.unmount() })
+    await act(async () => {
+      resolveLoad?.({ path: '/w/a.docx', mediaType: 'application/msword', sha256: 'a'.repeat(64), annotation: null })
+      await Promise.resolve()
+    })
+    await settle()
+    expect(renderOffice).not.toHaveBeenCalled()
+    expect(req.loaded).not.toHaveBeenCalled()
+    expect(req.failed).not.toHaveBeenCalled()
   })
 
   it('ignores a conversion that settles after the body is gone or moved to another revision', async () => {

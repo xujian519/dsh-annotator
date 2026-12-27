@@ -1,6 +1,6 @@
 /** The `dsh-resource://file/…` grammar this plugin decodes. */
 import { describe, expect, it } from 'vitest'
-import { parseFileAddress } from '../src/shared/address'
+import { isAbsoluteFilePath, parseFileAddress } from '../src/shared/address'
 import { figureMediaType, isFigurePath, isOfficePath, suffixOf } from '../src/shared/figure-kind'
 import { annotationCandidates, legacyAnnotationPath, legacyPagePattern, sidecarPaths } from '../src/host/sidecar'
 import { resolveSessionCwd } from '../src/host/session-cwd'
@@ -8,39 +8,80 @@ import { resolveSessionCwd } from '../src/host/session-cwd'
 describe('file addresses', () => {
   it('reads a Session-relative address', () => {
     expect(parseFileAddress('dsh-resource://file/session/s1/figures/fig1.svg'))
-      .toEqual({ sessionId: 's1', path: 'figures/fig1.svg' })
+      .toEqual({ scope: 'session', sessionId: 's1', path: 'figures/fig1.svg' })
   })
 
   it('reads an absolute path inside a Session address', () => {
     expect(parseFileAddress('dsh-resource://file/session/s1//tmp/a.svg'))
-      .toEqual({ sessionId: 's1', path: '/tmp/a.svg' })
+      .toEqual({ scope: 'session', sessionId: 's1', path: '/tmp/a.svg' })
   })
 
-  it('reads an absolute-scope address with no Session', () => {
+  it('restores the leading slash of an absolute-scope POSIX path', () => {
     expect(parseFileAddress('dsh-resource://file/absolute/tmp/a.png'))
-      .toEqual({ path: 'tmp/a.png' })
+      .toEqual({ scope: 'absolute', path: '/tmp/a.png' })
+  })
+
+  it('reads Windows drive and UNC absolute-scope paths', () => {
+    expect(parseFileAddress('dsh-resource://file/absolute/C:/w/x.ts'))
+      .toEqual({ scope: 'absolute', path: 'C:/w/x.ts' })
+    expect(parseFileAddress('dsh-resource://file/absolute//server/share/x.ts'))
+      .toEqual({ scope: 'absolute', path: '//server/share/x.ts' })
   })
 
   it('decodes percent escapes in the id and the path', () => {
     expect(parseFileAddress('dsh-resource://file/session/s%201/%E5%9B%BE1.svg'))
-      .toEqual({ sessionId: 's 1', path: '图1.svg' })
+      .toEqual({ scope: 'session', sessionId: 's 1', path: '图1.svg' })
   })
 
-  it('keeps a malformed escape literal instead of throwing', () => {
-    expect(parseFileAddress('dsh-resource://file/session/s1/a%ZZ.svg'))
-      .toEqual({ sessionId: 's1', path: 'a%ZZ.svg' })
+  it('ignores query and fragment suffixes without consuming encoded filename characters', () => {
+    expect(parseFileAddress('dsh-resource://file/session/s/dir/../a%3Fb%23c%25.txt?download=1#section'))
+      .toEqual({ scope: 'session', sessionId: 's', path: 'dir/../a?b#c%.txt' })
+    expect(parseFileAddress('dsh-resource://file/absolute/workspace/../a%3Fb%23c%25.txt#section'))
+      .toEqual({ scope: 'absolute', path: '/workspace/../a?b#c%.txt' })
   })
 
-  it('rejects everything else', () => {
+  it('reads a non-local host query and ignores other parameters and fragments', () => {
+    expect(parseFileAddress('dsh-resource://file/session/s/a.txt?host=remote%201'))
+      .toEqual({ scope: 'session', sessionId: 's', path: 'a.txt', hostId: 'remote 1' })
+    expect(parseFileAddress('dsh-resource://file/session/s/a.txt?download=1&host=worker#frag'))
+      .toEqual({ scope: 'session', sessionId: 's', path: 'a.txt', hostId: 'worker' })
+    expect(parseFileAddress('dsh-resource://file/session/s/a.txt?host=#frag'))
+      .toEqual({ scope: 'session', sessionId: 's', path: 'a.txt' })
+    expect(parseFileAddress('dsh-resource://file/session/s/a.txt#section?host=x'))
+      .toEqual({ scope: 'session', sessionId: 's', path: 'a.txt' })
+  })
+
+  it('reads the empty path of a Session root address', () => {
+    expect(parseFileAddress('dsh-resource://file/session/s/'))
+      .toEqual({ scope: 'session', sessionId: 's', path: '' })
+  })
+
+  it('rejects everything else, including malformed escapes', () => {
     for (const value of [
       'https://example.com/a.svg',
       'dsh-resource://file/',
       'dsh-resource://file/session',
       'dsh-resource://file/session/',
       'dsh-resource://file/session//a.svg',
+      'dsh-resource://file/session/s',
+      'dsh-resource://file/absolute',
+      'dsh-resource://file/absolute/',
+      'dsh-resource://file/absolute//',
       'dsh-resource://file/shared/s/a.svg',
+      'dsh-resource://file/session/s1/a%ZZ.svg',
+      'dsh-resource://file/session/%ZZ/fig.svg',
+      'dsh-resource://file/session/s1/a.svg?host=%E0%A4%A',
+      'dsh-resource://file/absolute/a%ZZ.svg',
     ]) {
       expect(parseFileAddress(value)).toBeUndefined()
+    }
+  })
+  it('tells absolute POSIX and Windows paths from relative ones', () => {
+    for (const value of ['/w/a.docx', 'C:\\w\\a.docx', 'C:/w/a.docx', '\\\\server\\share\\a.docx']) {
+      expect(isAbsoluteFilePath(value)).toBe(true)
+    }
+    for (const value of ['figures/a.docx', 'a.docx', 'C:a.docx', '']) {
+      expect(isAbsoluteFilePath(value)).toBe(false)
     }
   })
 })
