@@ -116,6 +116,7 @@ export function buildAnnotationMessage(
   // A rendered document is measured in the pixels it was laid out in, and it has
   // no picture: the marks file and the locators inside it are the whole payload.
   const rendered = figure.mediaType === 'text/html'
+  const office = figure.rendered?.via === 'officeKit'
   const size = figure.width === undefined || figure.height === undefined
     ? ''
     : rendered
@@ -131,7 +132,9 @@ export function buildAnnotationMessage(
     : (zh ? `其中 ${pages.length} 页有标注，` : `${pages.length} pages marked, `)
   const kind = rendered
     ? (zh ? '【HTML 标注】' : '[HTML annotations]')
-    : (zh ? '【附图标注】' : '[figure annotations]')
+    : office
+      ? (zh ? '【Office 标注】' : '[Office annotations]')
+      : (zh ? '【附图标注】' : '[figure annotations]')
   const hash = zh
     ? `${rendered ? '文件' : '图'} sha256:${figure.sha256.slice(0, 12)}`
     : `sha256:${figure.sha256.slice(0, 12)}`
@@ -154,13 +157,17 @@ export function buildAnnotationMessage(
     ? (zh
       ? '请按上述标注逐条修改这份 HTML 的生成源（不要改动渲染结果本身）。定位元素以 `anchor.selector` 为准，`points` 只是辅助：渲染宽度变化会让坐标漂移。未标注的部分保持不动，改完后逐条回应。'
       : 'Address each mark above in the HTML source that generates this document (not in the rendered result). Locate elements by `anchor.selector`; `points` only assists, because coordinates drift when the render width changes. Leave unmarked parts untouched and answer mark by mark.')
-    : paged
+    : office
       ? (zh
-        ? '请按上述标注逐条处理该 PDF（带批注 PDF 的每一页已带原生批注对象，可直接在阅读器里核对）；未标注的部分保持不动，改完后逐条回应。'
-        : 'Address each mark above in the PDF (every page of the annotated PDF carries native annotation objects you can check in a reader); leave unmarked parts untouched and answer mark by mark.')
-      : (zh
-        ? '请按上述标注逐条修复该附图（改生成源，不要涂改导出的位图）；未标注的部分保持不动，改完后逐条回应。'
-        : 'Fix the figure for each mark above (change the generating source, not the exported bitmap); leave unmarked parts untouched and answer mark by mark.')
+        ? '请按上述标注逐条修改这份 Office 文档的源文件（带批注 PDF 是转换后的渲染副本，可能缺少字体或断行与原文档不一致，只用于定位核对）；未标注的部分保持不动，改完后逐条回应。'
+        : 'Address each mark above in the source Office document (the annotated PDF is a converted rendering that may use substitute fonts or break lines differently, and is only for checking locations); leave unmarked parts untouched and answer mark by mark.')
+      : paged
+        ? (zh
+          ? '请按上述标注逐条处理该 PDF（带批注 PDF 的每一页已带原生批注对象，可直接在阅读器里核对）；未标注的部分保持不动，改完后逐条回应。'
+          : 'Address each mark above in the PDF (every page of the annotated PDF carries native annotation objects you can check in a reader); leave unmarked parts untouched and answer mark by mark.')
+        : (zh
+          ? '请按上述标注逐条修复该附图（改生成源，不要涂改导出的位图）；未标注的部分保持不动，改完后逐条回应。'
+          : 'Fix the figure for each mark above (change the generating source, not the exported bitmap); leave unmarked parts untouched and answer mark by mark.')
   const blocks = describeMarks(document, locale)
   const blockLines = blocks.length === 0 ? [] : [blocks.join('\n\n'), '']
   return [header, ...files, '', ...summary, ...blockLines, closing].join('\n')

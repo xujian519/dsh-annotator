@@ -1,7 +1,7 @@
 /** The `dsh-resource://file/…` grammar this plugin decodes. */
 import { describe, expect, it } from 'vitest'
 import { parseFileAddress } from '../src/shared/address'
-import { figureMediaType, isFigurePath, suffixOf } from '../src/shared/figure-kind'
+import { figureMediaType, isFigurePath, isOfficePath, suffixOf } from '../src/shared/figure-kind'
 import { annotationCandidates, legacyAnnotationPath, legacyPagePattern, sidecarPaths } from '../src/host/sidecar'
 import { resolveSessionCwd } from '../src/host/session-cwd'
 
@@ -52,7 +52,13 @@ describe('document suffixes', () => {
     expect(isFigurePath('/a/b/report.pdf')).toBe(true)
     expect(isFigurePath('/a/b/report.html')).toBe(true)
     expect(isFigurePath('/a/b/report.HTM')).toBe(true)
+    expect(isFigurePath('/a/b/plan.docx')).toBe(true)
+    expect(isFigurePath('/a/b/deck.PPTX')).toBe(true)
+    expect(isFigurePath('/a/b/budget.xlsx')).toBe(false)
     expect(isFigurePath('/a/b/notes.md')).toBe(false)
+    expect(isOfficePath('/a/b/plan.doc')).toBe(true)
+    expect(isOfficePath('/a/b/deck.pptx')).toBe(true)
+    expect(isOfficePath('/a/b/report.pdf')).toBe(false)
     expect(isFigurePath('/a/b/noextension')).toBe(false)
     expect(suffixOf('/a/b/.hidden')).toBe('')
   })
@@ -69,6 +75,10 @@ describe('document suffixes', () => {
     expect(figureMediaType('a.pdf')).toBe('application/pdf')
     expect(figureMediaType('a.html')).toBe('text/html')
     expect(figureMediaType('a.htm')).toBe('text/html')
+    expect(figureMediaType('a.doc')).toBe('application/msword')
+    expect(figureMediaType('a.docx')).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    expect(figureMediaType('a.ppt')).toBe('application/vnd.ms-powerpoint')
+    expect(figureMediaType('a.pptx')).toBe('application/vnd.openxmlformats-officedocument.presentationml.presentation')
     expect(figureMediaType('a.txt')).toBeUndefined()
   })
 
@@ -96,6 +106,10 @@ describe('sidecar paths', () => {
       review: '/w/figures/report.pdf.annotated.pdf',
     })
     expect(sidecarPaths('/w/figures/REPORT.PDF').review).toBe('/w/figures/REPORT.PDF.annotated.pdf')
+    expect(sidecarPaths('/w/figures/plan.docx')).toEqual({
+      annotation: '/w/figures/plan.docx.annot.json',
+      review: '/w/figures/plan.docx.annotated.pdf',
+    })
   })
 
   it('still names the marks file earlier versions derived from the base name', () => {

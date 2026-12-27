@@ -52,6 +52,11 @@ export interface CanvasProps {
   readonly hoveredId?: string | null | undefined
   /** Element highlight and label while the picker tool hovers a target. */
   readonly pickHover?: { readonly bbox: FigureBox; readonly label: string } | null | undefined
+  /**
+   * Describe what a finished mark landed on when the anchor depends on the mark's
+   * whole geometry (a box over PDF text) rather than one pointer point.
+   */
+  readonly anchorForMark?: ((mark: AnnotationMark) => MarkAnchor | undefined) | undefined
   /** Select one mark, or clear the selection. */
   readonly onSelect: (id: string | null) => void
   /** Commit a finished mark. */
@@ -167,8 +172,9 @@ export function Canvas(props: CanvasProps): ReactNode {
     const first = draft.points[0] as FigurePoint
     const last = draft.points[draft.points.length - 1] as FigurePoint
     if (draft.kind !== 'pen' && Math.hypot(last[0] - first[0], last[1] - first[1]) < 4) return
-    const anchor = anchorFor(event, last)
-    const mark: AnnotationMark = { ...draft, ...(anchor === undefined ? {} : { anchor }) }
+    const base: AnnotationMark = { ...draft }
+    const anchor = props.anchorForMark?.(base) ?? anchorFor(event, last)
+    const mark: AnnotationMark = anchor === undefined ? base : { ...base, anchor }
     props.onAdd(mark)
     // Selecting the new mark puts the note box on it, so the sentence that makes
     // the mark actionable can be typed without a second gesture.
@@ -187,7 +193,8 @@ export function Canvas(props: CanvasProps): ReactNode {
     const opacity = isDraft ? 0.75 : mark.status === 'resolved' ? 0.35 : 1
     const anchor = mark.anchor
     let quoteBoxes: readonly FigureBox[] | undefined
-    if (anchor !== undefined && anchor.quote !== undefined) quoteBoxes = anchor.rects ?? [anchor.bbox]
+    // An anchor whose kind is text only records a quote; the drawn shape stays visible.
+    if (anchor !== undefined && anchor.quote !== undefined && anchor.kind !== 'text') quoteBoxes = anchor.rects ?? [anchor.bbox]
     let quoteBounds: FigureBox = [0, 0, 0, 0]
     if (quoteBoxes !== undefined) {
       let minX = Number.POSITIVE_INFINITY

@@ -24,6 +24,8 @@ const runtime = vi.hoisted(() => ({
   deferRender: false,
   settleOpen: null as null | (() => void),
   settleRender: null as null | (() => void),
+  texts: {} as Record<number, readonly { readonly text: string; readonly rect: readonly [number, number, number, number] }[]>,
+  textFails: null as unknown,
 }))
 
 vi.mock('../src/client/pdf/runtime', () => ({
@@ -47,6 +49,10 @@ vi.mock('../src/client/pdf/runtime', () => ({
           pixelWidth: runtime.size.width,
           pixelHeight: runtime.size.height,
         }
+      },
+      text: async (page: number) => {
+        if (runtime.textFails !== null) throw runtime.textFails
+        return runtime.texts[page] ?? []
       },
       destroy: async () => { runtime.destroyed += 1 },
     }
@@ -235,6 +241,8 @@ beforeEach(() => {
   runtime.deferRender = false
   runtime.settleOpen = null
   runtime.settleRender = null
+  runtime.texts = {}
+  runtime.textFails = null
   writer.calls = []
   seatState.loaded = null
   seatState.loadFails = null
@@ -820,6 +828,80 @@ describe('P2 document numbering and send state', () => {
     expect(seatState.saves).toEqual([])
     expect(seatState.sends).toEqual([])
     expect(writer.calls).toEqual([])
+  })
+})
+
+describe('P3: PDF text layer and Office rendering facts', () => {
+  /** Saved document with the given marks and optional figure overrides. */
+  function loadedWith(marks: readonly AnnotationMark[], figure: Record<string, unknown> = {}): void {
+    seatState.loaded = {
+      path: '/w/report.pdf',
+      mediaType: 'application/pdf',
+      sha256: 'a'.repeat(64),
+      annotation: {
+        version: 1,
+        figure: { address: 'a', path: '/w/report.pdf', mediaType: 'application/pdf', sha256: 'a'.repeat(64), pageCount: 3, ...figure },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        marks,
+      },
+    }
+  }
+
+  const facts = { via: 'officeKit' as const, generation: 'g1', sha256: 'c'.repeat(64), missingFonts: ['宋体'] }
+
+  it('hands the page body a text anchor callback and keeps anchors on saved marks', async () => {
+    runtime.texts[1] = [{ text: 'valve sleeve 34', rect: [10, 10, 100, 20] }]
+    const { host } = await mount()
+    const anchorFor = defined(currentProps().pageAnchor)
+    const drawn: AnnotationMark = { id: 'm1', kind: 'rect', color: '#1971c2', points: [[5, 5], [120, 40]], page: 1 }
+    const anchor = defined(anchorFor(drawn))
+    expect(anchor).toEqual({
+      kind: 'text',
+      tag: 'text',
+      bbox: [10, 10, 100, 20],
+      quote: 'valve sleeve 34',
+      rects: [[10, 10, 100, 20]],
+    })
+    await edit([{ ...drawn, anchor }])
+    await click(button(host, zh.save))
+    expect(defined(seatState.saves[0]).input.marks[0]?.anchor).toEqual(anchor)
+  })
+
+  it('keeps rendering a page whose text extraction failed, without text anchors', async () => {
+    runtime.textFails = new Error('text layer unavailable')
+    await mount()
+    expect(currentProps().page?.dataUrl).toBe('data:image/png;base64,page1')
+    expect(defined(currentProps().pageAnchor)(mark('m1', 1))).toBeUndefined()
+  })
+
+  it('shows missing fonts from an Office conversion and warns when the render generation changed', async () => {
+    const loaded = await mount({ rendered: facts, missingFonts: ['宋体', '黑体'] })
+    expect(loaded.host.textContent).toContain(copy('officeMissingFonts', { fonts: '宋体、黑体' }))
+    const none = await mount({ missingFonts: [] })
+    expect(none.host.textContent).not.toContain('转换时缺少字体')
+  })
+
+  it('persists the rendered facts with the document', async () => {
+    const { host } = await mount({ rendered: facts })
+    await edit([mark('m1', 1)])
+    await click(button(host, zh.save))
+    expect(defined(seatState.saves[0]).input.figure.rendered).toEqual(facts)
+  })
+
+  it('warns only when both renderings are known and their generation or digest differs', async () => {
+    loadedWith([mark('m1', 1)], { rendered: facts })
+    const differentGeneration = await mount({ rendered: { ...facts, generation: 'g2' } })
+    expect(differentGeneration.host.textContent).toContain(zh.officeRenderedStale)
+    const differentDigest = await mount({ rendered: { ...facts, sha256: 'd'.repeat(64) } })
+    expect(differentDigest.host.textContent).toContain(zh.officeRenderedStale)
+    const same = await mount({ rendered: { ...facts } })
+    expect(same.host.textContent).not.toContain(zh.officeRenderedStale)
+    const noCurrent = await mount()
+    expect(noCurrent.host.textContent).not.toContain(zh.officeRenderedStale)
+    seatState.loaded = { ...defined(seatState.loaded), annotation: { ...defined(defined(seatState.loaded).annotation), figure: { ...defined(defined(seatState.loaded).annotation).figure, rendered: undefined } } } as never
+    const noPrevious = await mount({ rendered: facts })
+    expect(noPrevious.host.textContent).not.toContain(zh.officeRenderedStale)
   })
 })
 

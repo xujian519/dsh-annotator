@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AnnotationMark } from '../src/shared/annotation'
+import type { AnnotationMark, MarkAnchor } from '../src/shared/annotation'
 import { Canvas, nextMarkId, type Tool } from '../src/client/Canvas'
 import { defined, stubRect } from './dom'
 
@@ -16,6 +16,7 @@ interface MountOptions {
   readonly hoveredId?: string | null
   readonly container?: HTMLElement | null
   readonly pickHover?: { readonly bbox: readonly [number, number, number, number]; readonly label: string } | null
+  readonly anchorForMark?: ((mark: AnnotationMark) => MarkAnchor | undefined) | undefined
   readonly svgSize?: { readonly width: number; readonly height: number }
   readonly onAdd?: (mark: AnnotationMark) => void
   readonly onSelect?: (id: string | null) => void
@@ -49,6 +50,7 @@ function mount(options: MountOptions): {
         selectedId={options.selectedId ?? null}
         hoveredId={options.hoveredId ?? null}
         pickHover={options.pickHover}
+        anchorForMark={options.anchorForMark}
         onSelect={options.onSelect ?? (() => {})}
         onAdd={options.onAdd ?? (() => {})}
         onRemove={options.onRemove ?? (() => {})}
@@ -422,6 +424,39 @@ describe('drawing surface', () => {
     expect(wideRect?.getAttribute('x')).toBe('2')
     expect(wideRect?.getAttribute('y')).toBe('78')
     expect(wideRect?.getAttribute('width')).toBe('396')
+  })
+
+  it('lets an owner anchor a finished mark from its geometry, falling back to no point anchor', () => {
+    const onAdd = vi.fn()
+    const anchor: MarkAnchor = { kind: 'text', tag: 'text', bbox: [10, 10, 30, 20], quote: 'valve', rects: [[10, 10, 30, 20]] }
+    const anchorForMark = vi.fn((mark: AnnotationMark) => (mark.points[1]?.[0] === 100 ? anchor : undefined))
+    mounted = mount({ tool: 'rect', anchorForMark, onAdd })
+    pointer(mounted.svg, 'pointerdown', 10, 10)
+    pointer(mounted.svg, 'pointermove', 100, 100)
+    pointer(mounted.svg, 'pointerup', 100, 100)
+    expect(defined(onAdd.mock.calls[0]?.[0] as AnnotationMark | undefined).anchor).toEqual(anchor)
+    expect(anchorForMark).toHaveBeenCalledTimes(1)
+    // A callback that declines the mark leaves the ordinary point anchor path in charge.
+    act(() => { mounted?.root.unmount() })
+    const noAnchor = vi.fn(() => undefined)
+    mounted = mount({ tool: 'rect', anchorForMark: noAnchor, onAdd })
+    pointer(mounted.svg, 'pointerdown', 10, 10)
+    pointer(mounted.svg, 'pointermove', 40, 40)
+    pointer(mounted.svg, 'pointerup', 40, 40)
+    expect(noAnchor).toHaveBeenCalledTimes(1)
+    expect(defined(onAdd.mock.calls[1]?.[0] as AnnotationMark | undefined).anchor).toBeUndefined()
+  })
+
+  it('keeps a drawn shape visible when a text-layer anchor carries a quote', () => {
+    mounted = mount({
+      tool: 'select',
+      marks: [{
+        id: 'a1', kind: 'arrow', color: '#e03131', points: [[0, 0], [30, 30]],
+        anchor: { kind: 'text', tag: 'text', bbox: [0, 0, 30, 30], quote: 'valve', rects: [[0, 0, 30, 30]] },
+      }],
+    })
+    expect(mounted.svg.querySelector('rect[fill-opacity="0.16"]')).toBeNull()
+    expect(mounted.svg.querySelector('path[stroke="#e03131"]')).not.toBeNull()
   })
 
   it('mints ids that do not repeat inside one session', () => {

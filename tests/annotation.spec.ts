@@ -183,6 +183,38 @@ describe('document validation', () => {
     expect(() => readAnnotationDocument(withMark({ ...base, sentAt: 5 }))).toThrow(/sentAt must be a string/)
   })
 
+  it('accepts anchor kinds and Office rendered facts, and caps stored font lists', () => {
+    const withAnchor = (anchor: unknown): unknown => ({
+      ...document_,
+      marks: [{ id: 'x', kind: 'pen', color: '#000', points: [[0, 0]], anchor }],
+    })
+    expect(defined(readAnnotationDocument(withAnchor({ kind: 'text', tag: 'text', bbox: [0, 0, 1, 1], quote: '字' })).marks[0]).anchor)
+      .toEqual({ kind: 'text', tag: 'text', bbox: [0, 0, 1, 1], quote: '字' })
+    expect(defined(readAnnotationDocument(withAnchor({ kind: 'element', tag: 'p', bbox: [0, 0, 1, 1] })).marks[0]).anchor)
+      .toEqual({ kind: 'element', tag: 'p', bbox: [0, 0, 1, 1] })
+
+    const rendered = { via: 'officeKit', generation: 'g1', sha256: 'c'.repeat(64), missingFonts: Array.from({ length: 40 }, (_, i) => `font-${i}`) }
+    const parsed = readAnnotationDocument({ ...paged(), figure: { ...paged().figure, rendered } })
+    expect(parsed.figure.rendered?.via).toBe('officeKit')
+    expect(parsed.figure.rendered?.missingFonts).toHaveLength(32)
+  })
+
+  it('rejects malformed anchor kinds and Office rendered facts', () => {
+    const withAnchor = (anchor: unknown): unknown => ({
+      ...document_,
+      marks: [{ id: 'x', kind: 'pen', color: '#000', points: [[0, 0]], anchor }],
+    })
+    expect(() => readAnnotationDocument(withAnchor({ kind: 'shape', tag: 'p', bbox: [0, 0, 1, 1] }))).toThrow(/anchor has unknown kind/)
+    expect(() => readAnnotationDocument(withAnchor({ kind: 7, tag: 'p', bbox: [0, 0, 1, 1] }))).toThrow(/anchor has unknown kind/)
+    const withRendered = (value: unknown): unknown => ({ ...paged(), figure: { ...paged().figure, rendered: value } })
+    expect(() => readAnnotationDocument(withRendered('none'))).toThrow(/rendered must be an object/)
+    expect(() => readAnnotationDocument(withRendered({ via: 'other', generation: 'g', sha256: 's', missingFonts: [] }))).toThrow(/rendered has unknown converter/)
+    expect(() => readAnnotationDocument(withRendered({ via: 'officeKit', generation: '', sha256: 's', missingFonts: [] }))).toThrow(/rendered needs a generation/)
+    expect(() => readAnnotationDocument(withRendered({ via: 'officeKit', generation: 'g', sha256: '', missingFonts: [] }))).toThrow(/rendered needs a sha256/)
+    expect(() => readAnnotationDocument(withRendered({ via: 'officeKit', generation: 'g', sha256: 's', missingFonts: 'none' }))).toThrow(/missingFonts must be/)
+    expect(() => readAnnotationDocument(withRendered({ via: 'officeKit', generation: 'g', sha256: 's', missingFonts: [1] }))).toThrow(/missingFonts must be/)
+  })
+
   it('keeps an anchor that names itself by nothing but its tag', () => {
     const parsed = readAnnotationDocument({
       ...document_,

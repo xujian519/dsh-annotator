@@ -6,7 +6,7 @@
  * implements one of them, so a fat props interface has one home.
  * @module dsh-annotator/client/annotator-contract
  */
-import type { AnnotationMark } from '../shared/annotation'
+import type { AnnotationMark, MarkAnchor } from '../shared/annotation'
 import { fallbackTranslate } from './locales'
 import type { SessionsLike } from './session'
 
@@ -75,6 +75,8 @@ export interface AnnotatorBodyProps {
   readonly onSummaryChange?: ((summary: string) => void) | undefined
   /** Reserves the next document-wide mark number, when an owner spans pages. */
   readonly nextMarkNo?: (() => number) | undefined
+  /** Anchors one finished page mark to the page's text layer, when the owner has one. */
+  readonly pageAnchor?: ((mark: AnnotationMark) => MarkAnchor | undefined) | undefined
   /** Viewing or annotating, when an owner keeps the choice across its surfaces. */
   readonly mode?: 'view' | 'annotate' | undefined
   /** Reports every change of that choice. */

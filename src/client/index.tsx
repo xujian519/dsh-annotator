@@ -22,8 +22,11 @@ import { createDocumentSeat } from './document-seat'
 import { LazyPdfBody } from './LazyPdfBody'
 import { NAMESPACE, en, zh } from './locales'
 import { missingService } from '../missing-service'
+import { OfficeAnnotatorBody, type OfficeBodyInjected } from './OfficeBody'
+import { createOfficeRender, type OfficeContext } from './office-remote'
 import type { PdfBodyInjected } from './pdf/PdfBody'
 import type { FileUploadLike, SessionsLike } from './session'
+import { OFFICE_EXTENSIONS } from '../shared/figure-kind'
 
 /** Plugin name reported to the client module loader. */
 export const name = 'dsh-annotator-client'
@@ -39,6 +42,9 @@ export const PDF_BODY_ID = 'dsh-annotator/pdf'
 
 /** Implementation identity of the HTML annotator, shared by its metadata and its slot entry. */
 export const HTML_BODY_ID = 'dsh-annotator/html'
+
+/** Implementation identity of the Office annotator, shared by its metadata and its slot entry. */
+export const OFFICE_BODY_ID = 'dsh-annotator/office'
 
 /** Suffixes the annotator claims for whole-file figures, matching the shell's builtin image renderer. */
 const EXTENSIONS = ['svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico'] as const
@@ -162,4 +168,35 @@ export function apply(ctx: Context): void {
       localeId: locale.getLocale().locale ?? 'zh',
     }),
   }, AnnotatorBody)), 'dsh-annotator: html document body')
+  // Office files are converted to PDF through the shell's namespace and then
+  // annotated with the same paged body. The namespace is optional: without it the
+  // Office body still mounts and shows a visible unavailable state, while the
+  // viewer dropdown keeps the built-in preview reachable.
+  const renderOffice = createOfficeRender(ctx as unknown as OfficeContext)
+  ctx.effect(() => previews.register({
+    id: OFFICE_BODY_ID,
+    extensions: OFFICE_EXTENSIONS,
+    binaryExtensions: OFFICE_EXTENSIONS,
+    priority: 'extension',
+    title: () => locale.bind(NAMESPACE)('officeTitle'),
+    loading: 'renderer',
+    wrap: false,
+  }), 'dsh-annotator: office renderer metadata')
+  ctx.effect(() => slots.inject('sidebar.right.tab.document', () => slots.register({
+    name: 'sidebar.right.tab.document',
+    key: OFFICE_BODY_ID,
+    locale: NAMESPACE,
+    inject: (sessionId: unknown): OfficeBodyInjected => ({
+      sessionId: String(sessionId),
+      localeId: locale.getLocale().locale ?? 'zh',
+      AnnotatorBody,
+      seat: createDocumentSeat({
+        sessions: ctx.get('sessions') as SessionsLike | undefined,
+        fileUpload: ctx.get('fileUpload') as FileUploadLike | undefined,
+        sessionId: String(sessionId),
+        locale: locale.getLocale().locale?.startsWith('en') === true ? 'en' : 'zh',
+      }),
+      renderOffice,
+    }),
+  }, OfficeAnnotatorBody)), 'dsh-annotator: office document body')
 }

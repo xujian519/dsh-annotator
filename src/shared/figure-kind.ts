@@ -15,7 +15,10 @@
  * artifact a save writes — a rendered document cannot be flattened into a
  * picture the way a figure can.
  */
-export const FIGURE_EXTENSIONS = ['svg', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico', 'pdf', 'html', 'htm'] as const
+export const FIGURE_EXTENSIONS = ['svg', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico', 'pdf', 'html', 'htm', 'doc', 'docx', 'ppt', 'pptx'] as const
+
+/** Office formats this plugin annotates through a converted PDF rendering. */
+export const OFFICE_EXTENSIONS = ['doc', 'docx', 'ppt', 'pptx'] as const
 
 /**
  * Read a path's lower-case suffix without the dot.
@@ -38,6 +41,15 @@ export function isFigurePath(path: string): boolean {
 }
 
 /**
+ * Whether a path names an Office document this plugin previews through a converted PDF.
+ * @param path - file path.
+ * @returns true for doc/docx/ppt/pptx.
+ */
+export function isOfficePath(path: string): boolean {
+  return (OFFICE_EXTENSIONS as readonly string[]).includes(suffixOf(path))
+}
+
+/**
  * Media type of one document path.
  * @param path - file path.
  * @returns the media type, or undefined for an unsupported suffix.
@@ -55,6 +67,10 @@ export function figureMediaType(path: string): string | undefined {
     case 'ico': return 'image/x-icon'
     case 'html':
     case 'htm': return 'text/html'
+    case 'doc': return 'application/msword'
+    case 'docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    case 'ppt': return 'application/vnd.ms-powerpoint'
+    case 'pptx': return 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
     default: return undefined
   }
 }

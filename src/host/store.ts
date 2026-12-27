@@ -12,10 +12,12 @@ import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
+  ANCHOR_KINDS,
   ANNOTATION_VERSION,
   ANNOTATION_VERSION_V2,
   MARK_INTENTS,
   MARK_STATUSES,
+  type AnchorKind,
   type AnnotationDocument,
   type AnnotationMark,
   type FigureBox,
@@ -24,6 +26,7 @@ import {
   type MarkIntent,
   type MarkKind,
   type MarkStatus,
+  type RenderedFigureFacts,
 } from '../shared/annotation'
 import {
   annotationCandidates,
@@ -49,6 +52,9 @@ export const MAX_QUOTE_CHARS = 400
 
 /** Most per-line quote boxes one anchor may carry. */
 export const MAX_QUOTE_RECTS = 16
+
+/** Most missing font names one rendered-figure record keeps. */
+export const MAX_MISSING_FONTS = 32
 
 /** Kinds a mark may declare. */
 const MARK_KINDS: readonly MarkKind[] = ['arrow', 'rect', 'ellipse', 'pen', 'text']
@@ -92,6 +98,10 @@ function readAnchor(value: unknown): MarkAnchor | undefined {
   const raw = value as Record<string, unknown>
   if (typeof raw['tag'] !== 'string') throw new Error('annotation mark anchor needs a tag')
   if (!isBox(raw['bbox'])) throw new Error('annotation mark anchor needs a four-number bbox')
+  const kind = raw['kind']
+  if (kind !== undefined && (typeof kind !== 'string' || !(ANCHOR_KINDS as readonly string[]).includes(kind))) {
+    throw new Error(`annotation mark anchor has unknown kind ${JSON.stringify(kind)}`)
+  }
   const quote = raw['quote']
   if (quote !== undefined && typeof quote !== 'string') {
     throw new Error('annotation mark anchor quote must be a string')
@@ -107,6 +117,7 @@ function readAnchor(value: unknown): MarkAnchor | undefined {
   const anchor: MarkAnchor = {
     tag: raw['tag'],
     bbox: raw['bbox'],
+    ...(kind === undefined ? {} : { kind: kind as AnchorKind }),
     ...(typeof raw['id'] === 'string' ? { id: raw['id'] } : {}),
     ...(typeof raw['title'] === 'string' ? { title: raw['title'] } : {}),
     ...(typeof raw['text'] === 'string' ? { text: raw['text'] } : {}),
@@ -199,6 +210,38 @@ function readMark(value: unknown, index: number, figure: { readonly width?: numb
 }
 
 /**
+ * Validate the optional converter facts an Office annotation carries.
+ * @param value - candidate rendered facts.
+ * @returns the facts, or undefined when absent; throws when malformed.
+ */
+function readRendered(value: unknown): RenderedFigureFacts | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('annotation figure rendered must be an object')
+  }
+  const raw = value as Record<string, unknown>
+  if (raw['via'] !== 'officeKit') {
+    throw new Error(`annotation figure rendered has unknown converter ${JSON.stringify(raw['via'])}`)
+  }
+  if (typeof raw['generation'] !== 'string' || raw['generation'] === '') {
+    throw new Error('annotation figure rendered needs a generation')
+  }
+  if (typeof raw['sha256'] !== 'string' || raw['sha256'] === '') {
+    throw new Error('annotation figure rendered needs a sha256')
+  }
+  const fonts = raw['missingFonts']
+  if (!Array.isArray(fonts) || !fonts.every(font => typeof font === 'string')) {
+    throw new Error('annotation figure rendered missingFonts must be a string array')
+  }
+  return {
+    via: 'officeKit',
+    generation: raw['generation'],
+    sha256: raw['sha256'],
+    missingFonts: (fonts as string[]).slice(0, MAX_MISSING_FONTS),
+  }
+}
+
+/**
  * Validate a whole annotation document from the wire.
  * @param value - parsed request body.
  * @returns the validated document.
@@ -224,6 +267,7 @@ export function readAnnotationDocument(value: unknown): AnnotationDocument {
     throw new Error('annotation figure needs both its width and its height, or neither')
   }
   const pageCount = readPositiveInteger(figureRaw, 'pageCount')
+  const rendered = readRendered(figureRaw['rendered'])
   if (pageCount !== undefined && width !== undefined) {
     // A document with pages has no single size, and a single surface has no pages:
     // a document carrying both would leave a reader guessing which one the mark
@@ -242,6 +286,7 @@ export function readAnnotationDocument(value: unknown): AnnotationDocument {
       sha256: figureRaw['sha256'] as string,
       ...(width !== undefined && height !== undefined ? { width, height } : {}),
       ...(pageCount === undefined ? {} : { pageCount }),
+      ...(rendered === undefined ? {} : { rendered }),
     },
     createdAt: typeof raw['createdAt'] === 'string' ? raw['createdAt'] : updatedAt,
     updatedAt,
