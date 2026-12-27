@@ -8,6 +8,8 @@
  */
 
 import type { AnnotationMark } from '../shared/annotation'
+import { markNumber, markStatus } from '../shared/annotation'
+import { BADGE_RADIUS, badgeCenter } from './mark-geometry'
 import { MARK_FONT_STACK, STROKE_WIDTH, TEXT_FONT_SIZE, markPathData, textMarkBox } from './render'
 
 /** The figure layer placed under the marks. */
@@ -45,7 +47,7 @@ function escapeXml(value: string): string {
 }
 
 /** Render one mark as SVG elements, with a white halo so it reads over black line work. */
-function markSvg(mark: AnnotationMark): string {
+function markSvg(mark: AnnotationMark, number: number, figureWidth: number, figureHeight: number): string {
   const path = markPathData(mark)
   const font = escapeXml(MARK_FONT_STACK)
   const parts: string[] = []
@@ -57,7 +59,9 @@ function markSvg(mark: AnnotationMark): string {
       + ' stroke-linecap="round" stroke-linejoin="round"/>',
     )
   }
-  const box = textMarkBox(mark)
+  // Only the text tool draws its note on the picture; a stroke or picked
+  // element keeps its note in the message and tray, as on the canvas.
+  const box = mark.kind === 'text' ? textMarkBox(mark) : undefined
   if (box !== undefined) {
     parts.push(
       `<rect x="${box.x - 4}" y="${box.y - TEXT_FONT_SIZE}" width="${box.width}" height="${box.height}"`
@@ -66,6 +70,12 @@ function markSvg(mark: AnnotationMark): string {
       + ` fill="${mark.color}">${escapeXml(box.text)}</text>`,
     )
   }
+  const [badgeX, badgeY] = badgeCenter(mark, figureWidth, figureHeight)
+  parts.push(
+    `<circle cx="${badgeX}" cy="${badgeY}" r="${BADGE_RADIUS}" fill="${mark.color}" stroke="#ffffff" stroke-width="2"/>`,
+    `<text x="${badgeX}" y="${badgeY}" text-anchor="middle" dominant-baseline="central"`
+    + ` font-family="${font}" font-size="11" font-weight="700" fill="#ffffff">${number}</text>`,
+  )
   return parts.join('')
 }
 
@@ -106,11 +116,14 @@ export function bytesToDataUrl(bytes: Uint8Array, mediaType: string): string {
  * @returns complete SVG markup.
  */
 export function composeReviewSvg(layer: FigureLayer, marks: readonly AnnotationMark[]): string {
+  const visible = marks
+    .map((mark, index) => ({ mark, index }))
+    .filter(entry => markStatus(entry.mark) !== 'resolved')
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"`
     + ` width="${layer.width}" height="${layer.height}" viewBox="0 0 ${layer.width} ${layer.height}">`
     + `<rect x="0" y="0" width="${layer.width}" height="${layer.height}" fill="#ffffff"/>`
     + figureSvg(layer)
-    + marks.map(markSvg).join('')
+    + visible.map(entry => markSvg(entry.mark, markNumber(entry.mark, entry.index), layer.width, layer.height)).join('')
     + '</svg>'
 }
 

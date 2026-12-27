@@ -8,12 +8,14 @@
  * @module dsh-annotator/client/Canvas
  */
 import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
-import type { AnnotationMark, FigurePoint, MarkAnchor } from '../shared/annotation'
+import type { AnnotationMark, FigureBox, FigurePoint, MarkAnchor } from '../shared/annotation'
+import { markNumber } from '../shared/annotation'
 import { anchorAtPoint } from './figure-dom'
+import { BADGE_RADIUS, badgeCenter } from './mark-geometry'
 import { MARK_FONT_STACK, STROKE_WIDTH, TEXT_FONT_SIZE, markPathData, textMarkBox } from './render'
 
 /** Tools the toolbar can activate. */
-export type Tool = 'select' | 'arrow' | 'rect' | 'ellipse' | 'pen' | 'text'
+export type Tool = 'select' | 'pick' | 'quote' | 'arrow' | 'rect' | 'ellipse' | 'pen' | 'text'
 
 /** Hit width of an invisible selection stroke, in figure pixels. */
 const HIT_WIDTH = 14
@@ -46,6 +48,10 @@ export interface CanvasProps {
   readonly anchorAtFigurePoint?: ((x: number, y: number) => MarkAnchor | undefined) | undefined
   /** Currently selected mark. */
   readonly selectedId: string | null
+  /** Mark hovered from the annotation tray, when one is. */
+  readonly hoveredId?: string | null | undefined
+  /** Element highlight and label while the picker tool hovers a target. */
+  readonly pickHover?: { readonly bbox: FigureBox; readonly label: string } | null | undefined
   /** Select one mark, or clear the selection. */
   readonly onSelect: (id: string | null) => void
   /** Commit a finished mark. */
@@ -109,7 +115,7 @@ export function Canvas(props: CanvasProps): ReactNode {
   }
 
   const start = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    if (tool === 'select') return
+    if (tool === 'select' || tool === 'pick' || tool === 'quote') return
     event.preventDefault()
     const point = toFigure(event)
     if (tool === 'text') {
@@ -169,13 +175,57 @@ export function Canvas(props: CanvasProps): ReactNode {
     props.onSelect(mark.id)
   }
 
-  const renderMark = (mark: AnnotationMark, isDraft: boolean): ReactNode => {
+  const renderMark = (mark: AnnotationMark, isDraft: boolean, index: number): ReactNode => {
     const path = markPathData(mark)
-    const box = textMarkBox(mark)
+    // Only the text tool draws its note on the figure; a stroke mark's note lives
+    // in the tray and the inline composer, so long sentences stay readable.
+    const box = mark.kind === 'text' ? textMarkBox(mark) : undefined
     const selected = props.selectedId === mark.id
+    const hovered = props.hoveredId === mark.id
+    const emphasized = selected || hovered
+    const [badgeX, badgeY] = badgeCenter(mark, width, height)
+    const opacity = isDraft ? 0.75 : mark.status === 'resolved' ? 0.35 : 1
+    const anchor = mark.anchor
+    let quoteBoxes: readonly FigureBox[] | undefined
+    if (anchor !== undefined && anchor.quote !== undefined) quoteBoxes = anchor.rects ?? [anchor.bbox]
+    let quoteBounds: FigureBox = [0, 0, 0, 0]
+    if (quoteBoxes !== undefined) {
+      let minX = Number.POSITIVE_INFINITY
+      let minY = Number.POSITIVE_INFINITY
+      let maxX = Number.NEGATIVE_INFINITY
+      let maxY = Number.NEGATIVE_INFINITY
+      for (const box_ of quoteBoxes) {
+        minX = Math.min(minX, box_[0])
+        minY = Math.min(minY, box_[1])
+        maxX = Math.max(maxX, box_[0] + box_[2])
+        maxY = Math.max(maxY, box_[1] + box_[3])
+      }
+      quoteBounds = [minX, minY, maxX - minX, maxY - minY]
+    }
     return (
-      <g key={mark.id} opacity={isDraft ? 0.75 : 1}>
-        {path === undefined ? null : (
+      <g key={mark.id} opacity={opacity}>
+        {quoteBoxes !== undefined ? (
+          <>
+            {quoteBoxes.map((quoteBox, quoteIndex) => (
+              <g key={`${mark.id}-q${quoteIndex}`}>
+                <rect x={quoteBox[0]} y={quoteBox[1]} width={quoteBox[2]} height={quoteBox[3]}
+                  fill={mark.color} fillOpacity={0.16} />
+                <line x1={quoteBox[0]} y1={quoteBox[1] + quoteBox[3]}
+                  x2={quoteBox[0] + quoteBox[2]} y2={quoteBox[1] + quoteBox[3]}
+                  stroke={mark.color} strokeWidth={2} strokeLinecap="round" />
+                <rect x={quoteBox[0]} y={quoteBox[1]} width={quoteBox[2]} height={quoteBox[3]}
+                  fill="transparent" style={{ pointerEvents: 'all', cursor: 'pointer' }}
+                  onPointerDown={(event) => { event.stopPropagation(); props.onSelect(mark.id) }}
+                  onDoubleClick={(event) => { event.stopPropagation(); props.onRemove(mark.id) }} />
+              </g>
+            ))}
+            {emphasized ? (
+              <rect x={quoteBounds[0] - 4} y={quoteBounds[1] - 4} width={quoteBounds[2] + 8} height={quoteBounds[3] + 8}
+                rx={4} fill="none" stroke="#4c8dff" strokeWidth={1} strokeDasharray={selected ? '4 3' : '2 3'}
+                opacity={selected ? 1 : 0.55} />
+            ) : null}
+          </>
+        ) : path === undefined ? null : (
           <>
             <path d={path} fill="none" stroke="#ffffff" strokeWidth={STROKE_WIDTH + 2.5}
               strokeLinecap="round" strokeLinejoin="round" />
@@ -187,8 +237,9 @@ export function Canvas(props: CanvasProps): ReactNode {
                 onPointerDown={(event) => { event.stopPropagation(); props.onSelect(mark.id) }}
                 onDoubleClick={(event) => { event.stopPropagation(); props.onRemove(mark.id) }} />
             )}
-            {selected ? (
-              <path d={path} fill="none" stroke="#4c8dff" strokeWidth={1} strokeDasharray="4 3" />
+            {emphasized ? (
+              <path d={path} fill="none" stroke="#4c8dff" strokeWidth={1}
+                strokeDasharray={selected ? '4 3' : '2 3'} opacity={selected ? 1 : 0.55} />
             ) : null}
           </>
         )}
@@ -204,12 +255,41 @@ export function Canvas(props: CanvasProps): ReactNode {
               fill="transparent" style={{ pointerEvents: 'all', cursor: 'pointer' }}
               onPointerDown={(event) => { event.stopPropagation(); props.onSelect(mark.id) }}
               onDoubleClick={(event) => { event.stopPropagation(); props.onRemove(mark.id) }} />
-            {selected ? (
+            {emphasized ? (
               <rect x={box.x - 6} y={box.y - TEXT_FONT_SIZE - 2} width={box.width + 4} height={box.height + 4}
-                fill="none" stroke="#4c8dff" strokeWidth={1} strokeDasharray="4 3" />
+                fill="none" stroke="#4c8dff" strokeWidth={1} strokeDasharray={selected ? '4 3' : '2 3'}
+                opacity={selected ? 1 : 0.55} />
             ) : null}
           </>
         )}
+        {isDraft ? null : (
+          <g className="da-badge" pointerEvents="none">
+            <circle cx={badgeX} cy={badgeY} r={BADGE_RADIUS} fill={mark.color} stroke="#ffffff" strokeWidth={2} />
+            <text x={badgeX} y={badgeY} textAnchor="middle" dominantBaseline="central"
+              fontFamily={MARK_FONT_STACK} fontSize={11} fontWeight={700} fill="#ffffff">
+              {markNumber(mark, index)}
+            </text>
+          </g>
+        )}
+      </g>
+    )
+  }
+
+  const hover = props.pickHover
+  let hoverLayer: ReactNode = null
+  if (hover !== undefined && hover !== null) {
+    const [x, y, w, h] = hover.bbox
+    const labelWidth = Math.min(Math.max(48, hover.label.length * 12 + 14), Math.max(48, width - 4))
+    const labelX = Math.min(Math.max(x, 2), Math.max(2, width - labelWidth - 2))
+    const labelY = y >= 24 ? y - 22 : y + h + 2
+    hoverLayer = (
+      <g className="da-pick-hover" pointerEvents="none">
+        <rect x={x} y={y} width={w} height={h} rx={3}
+          fill="rgba(37,99,235,0.10)" stroke="#2563eb" strokeWidth={1.6} />
+        <rect x={labelX} y={labelY} width={labelWidth} height={20} rx={4} fill="#2563eb" />
+        <text x={labelX + 6} y={labelY + 14} fontFamily={MARK_FONT_STACK} fontSize={12} fontWeight={600} fill="#ffffff">
+          {hover.label}
+        </text>
       </g>
     )
   }
@@ -228,8 +308,9 @@ export function Canvas(props: CanvasProps): ReactNode {
       onPointerCancel={finish}
       onClick={() => { if (tool === 'select') props.onSelect(null) }}
     >
-      {marks.map(mark => renderMark(mark, false))}
-      {draft === null ? null : renderMark(draft, true)}
+      {marks.map((mark, index) => renderMark(mark, false, index))}
+      {draft === null ? null : renderMark(draft, true, 0)}
+      {hoverLayer}
     </svg>
   )
 }

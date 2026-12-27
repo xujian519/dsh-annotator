@@ -737,6 +737,92 @@ describe('saving the document', () => {
   })
 })
 
+describe('P2 document numbering and send state', () => {
+  /** One loaded document with three pages. */
+  function loadedWith(marks: readonly AnnotationMark[]): void {
+    seatState.loaded = {
+      path: '/w/report.pdf',
+      mediaType: 'application/pdf',
+      sha256: 'a'.repeat(64),
+      annotation: {
+        version: 1,
+        figure: { address: 'a', path: '/w/report.pdf', mediaType: 'application/pdf', sha256: 'a'.repeat(64), pageCount: 3 },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        marks,
+      },
+    }
+  }
+
+  it('normalizes loaded marks across pages and hands the page body the next free number', async () => {
+    loadedWith([
+      { ...mark('a', 1), no: 5 },
+      mark('b', 2),
+      { ...mark('c', 3), no: 2, intent: 'suggest', status: 'sent' },
+    ])
+    const { host } = await mount()
+    expect(currentProps().draft?.marks[0]).toMatchObject({ id: 'a', no: 5, intent: 'fix', status: 'open' })
+    expect(host.textContent).toContain(copy('documentScope', { pages: 3, marks: 3 }))
+    // Highest existing number is 5; the unnumbered mark on page two gets 6.
+    await click(button(host, zh.nextPage))
+    expect(currentProps().draft?.marks[0]).toMatchObject({ id: 'b', no: 6, intent: 'fix', status: 'open' })
+    expect(currentProps().nextMarkNo?.()).toBe(7)
+    expect(currentProps().nextMarkNo?.()).toBe(8)
+    await click(button(host, zh.nextPage))
+    expect(currentProps().draft?.marks[0]).toMatchObject({ id: 'c', no: 2, intent: 'suggest', status: 'sent' })
+  })
+
+  it('starts numbering at one for a document with no saved annotation', async () => {
+    await mount()
+    expect(currentProps().nextMarkNo?.()).toBe(1)
+    expect(currentProps().nextMarkNo?.()).toBe(2)
+  })
+
+  it('saves every mark but writes only unresolved marks into the annotated document', async () => {
+    loadedWith([
+      { ...mark('m1', 1), no: 1, intent: 'fix', status: 'open' },
+      { ...mark('m2', 2), no: 2, intent: 'question', status: 'resolved' },
+    ])
+    const { host } = await mount()
+    await click(button(host, zh.save))
+    const saved = defined(seatState.saves[0])
+    expect(saved.input.marks.map(entry => [entry.id, entry.no, entry.status])).toEqual([['m1', 1, 'open'], ['m2', 2, 'resolved']])
+    expect(defined(writer.calls[0]).map(entry => entry.page)).toEqual([1])
+  })
+
+  it('stamps unresolved marks as sent, keeps resolved ones out of delivery, and refreshes the page body', async () => {
+    loadedWith([
+      { ...mark('m1', 1), no: 1, intent: 'fix', status: 'open' },
+      { ...mark('m2', 2), no: 2, intent: 'question', status: 'resolved' },
+    ])
+    const { host } = await mount()
+    expect(host.textContent).toContain(copy('documentScope', { pages: 3, marks: 1 }))
+    await click(button(host, zh.saveAndSend))
+    const sent = defined(seatState.sends[0])
+    const m1 = defined(sent.input.marks.find(entry => entry.id === 'm1'))
+    const m2 = defined(sent.input.marks.find(entry => entry.id === 'm2'))
+    expect(m1).toMatchObject({ status: 'sent', no: 1, intent: 'fix' })
+    expect(typeof m1.sentAt).toBe('string')
+    expect(m2).toMatchObject({ status: 'resolved', no: 2, intent: 'question' })
+    expect(m2.sentAt).toBeUndefined()
+    expect(sent.images.map(entry => entry.page)).toEqual([1])
+    expect(defined(writer.calls[0]).map(entry => entry.page)).toEqual([1])
+    // The page body is remounted with the delivered state so its tray shows sent.
+    expect(currentProps().draft?.marks[0]).toMatchObject({ id: 'm1', status: 'sent' })
+  })
+
+  it('refuses to deliver when every mark is already resolved', async () => {
+    loadedWith([
+      { ...mark('m1', 1), no: 1, intent: 'fix', status: 'resolved' },
+    ])
+    const { host } = await mount()
+    await click(button(host, zh.saveAndSend))
+    expect(seatState.saves).toEqual([])
+    expect(seatState.sends).toEqual([])
+    expect(writer.calls).toEqual([])
+  })
+})
+
 describe('lifetime', () => {
   it('releases the document when the body is unmounted', async () => {
     const { root } = await mount()

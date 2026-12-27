@@ -13,7 +13,9 @@ interface MountOptions {
   readonly marks?: readonly AnnotationMark[]
   readonly anchoring?: boolean
   readonly selectedId?: string | null
+  readonly hoveredId?: string | null
   readonly container?: HTMLElement | null
+  readonly pickHover?: { readonly bbox: readonly [number, number, number, number]; readonly label: string } | null
   readonly svgSize?: { readonly width: number; readonly height: number }
   readonly onAdd?: (mark: AnnotationMark) => void
   readonly onSelect?: (id: string | null) => void
@@ -45,6 +47,8 @@ function mount(options: MountOptions): {
         containerRef={containerRef}
         anchoring={options.anchoring ?? false}
         selectedId={options.selectedId ?? null}
+        hoveredId={options.hoveredId ?? null}
+        pickHover={options.pickHover}
         onSelect={options.onSelect ?? (() => {})}
         onAdd={options.onAdd ?? (() => {})}
         onRemove={options.onRemove ?? (() => {})}
@@ -190,7 +194,7 @@ describe('drawing surface', () => {
       tool: 'select',
       onSelect,
       onRemove,
-      marks: [{ id: 'm1', kind: 'rect', color: '#1971c2', points: [[10, 10], [100, 80]], text: '缺图形' }],
+      marks: [{ id: 'm1', kind: 'text', color: '#1971c2', points: [[10, 80]], text: '缺图形' }],
     })
     const plate = mounted.svg.querySelector('rect[fill="transparent"]')
     expect(plate).not.toBeNull()
@@ -198,6 +202,14 @@ describe('drawing surface', () => {
     doubleClick(defined(plate))
     expect(onSelect).toHaveBeenCalledWith('m1')
     expect(onRemove).toHaveBeenCalledWith('m1')
+  })
+
+  it('does not paint a stroke mark\'s note on the canvas', () => {
+    mounted = mount({
+      tool: 'select',
+      marks: [{ id: 'm1', kind: 'rect', color: '#1971c2', points: [[10, 10], [100, 80]], text: '这是一条很长的说明' }],
+    })
+    expect(mounted.svg.textContent).not.toContain('这是一条很长的说明')
   })
 
   it('draws a text-only mark with its label and selection ring', () => {
@@ -211,6 +223,36 @@ describe('drawing surface', () => {
     expect(mounted.svg.querySelector('text')?.textContent).toBe('图号应在正下方')
     // A text mark has no stroke, so its selection ring is the dashed plate.
     expect(mounted.svg.querySelector('rect[stroke="#4c8dff"]')).not.toBeNull()
+  })
+
+  it('rings a hovered stroke mark with a lighter dashed outline than a selected one', () => {
+    mounted = mount({
+      tool: 'select',
+      hoveredId: 'm1',
+      marks: [{ id: 'm1', kind: 'rect', color: '#1971c2', points: [[10, 10], [100, 80]] }],
+    })
+    const ring = mounted.svg.querySelector('path[stroke="#4c8dff"]')
+    expect(ring?.getAttribute('stroke-dasharray')).toBe('2 3')
+    expect(ring?.getAttribute('opacity')).toBe('0.55')
+  })
+
+  it('rings a hovered labelled mark and numbers every committed mark', () => {
+    mounted = mount({
+      tool: 'select',
+      hoveredId: 'm1',
+      marks: [
+        { id: 'm1', kind: 'text', color: '#1971c2', points: [[10, 80]], text: '第一处' },
+        { id: 'm2', kind: 'arrow', color: '#e03131', points: [[-20, -20], [40, 40]] },
+      ],
+    })
+    const plateRing = mounted.svg.querySelector('rect[stroke="#4c8dff"]')
+    expect(plateRing?.getAttribute('stroke-dasharray')).toBe('2 3')
+    const badges = [...mounted.svg.querySelectorAll('.da-badge text')].map(node => node.textContent)
+    expect(badges).toEqual(['1', '2'])
+    // The second badge's anchor sits outside the surface, so it clamps inside.
+    const badgeCircle = mounted.svg.querySelectorAll('.da-badge circle')[1]
+    expect(badgeCircle?.getAttribute('cx')).toBe('12')
+    expect(badgeCircle?.getAttribute('cy')).toBe('12')
   })
 
   it('rings a selected stroke mark with a dashed outline', () => {
@@ -313,6 +355,73 @@ describe('drawing surface', () => {
     pointer(mounted.svg, 'pointermove', 25, 18)
     pointer(mounted.svg, 'pointerup', 30, 20)
     expect(defined(onAdd.mock.calls[0]?.[0] as AnnotationMark | undefined).anchor).toMatchObject({ tag: 'g', id: 'node102' })
+  })
+
+  it('draws a quoted selection as per-line boxes and lets the mark be selected and removed', () => {
+    const onSelect = vi.fn()
+    const onRemove = vi.fn()
+    mounted = mount({
+      tool: 'select',
+      selectedId: 'q1',
+      onSelect,
+      onRemove,
+      marks: [{
+        id: 'q1',
+        kind: 'rect',
+        color: '#1971c2',
+        points: [[10, 20], [90, 52]],
+        anchor: { tag: 'p', bbox: [10, 20, 80, 32], quote: '第一句 第二句', rects: [[10, 20, 80, 16], [10, 36, 50, 16]] },
+      }],
+    })
+    const quoteBoxes = mounted.svg.querySelectorAll('rect[fill-opacity="0.16"]')
+    expect(quoteBoxes).toHaveLength(2)
+    expect(mounted.svg.querySelector('line')).not.toBeNull()
+    const ring = mounted.svg.querySelector('rect[stroke="#4c8dff"]')
+    expect(ring?.getAttribute('stroke-dasharray')).toBe('4 3')
+    const hit = defined(mounted.svg.querySelector('rect[fill="transparent"]'))
+    pointer(hit, 'pointerdown', 20, 20)
+    doubleClick(hit)
+    expect(onSelect).toHaveBeenCalledWith('q1')
+    expect(onRemove).toHaveBeenCalledWith('q1')
+  })
+
+  it('falls back to the anchor box for a quote without per-line rects, dims resolved marks, and leaves plain anchors to their stroke', () => {
+    mounted = mount({
+      tool: 'select',
+      hoveredId: 'q1',
+      marks: [
+        {
+          id: 'q1', kind: 'rect', color: '#1971c2', points: [[10, 20], [90, 52]], status: 'resolved',
+          anchor: { tag: 'p', bbox: [10, 20, 80, 32], quote: '整段引文' },
+        },
+        {
+          id: 'a1', kind: 'arrow', color: '#e03131', points: [[0, 0], [30, 30]],
+          anchor: { tag: 'p', bbox: [0, 0, 30, 30] },
+        },
+      ],
+    })
+    const groups = mounted.svg.querySelectorAll(':scope > g')
+    expect(groups[0]?.getAttribute('opacity')).toBe('0.35')
+    expect(mounted.svg.querySelectorAll('rect[fill-opacity="0.16"]')).toHaveLength(1)
+    expect(mounted.svg.querySelector('rect[stroke="#4c8dff"]')?.getAttribute('stroke-dasharray')).toBe('2 3')
+    expect(groups[1]?.querySelector('path[stroke="#e03131"]')).not.toBeNull()
+  })
+
+  it('highlights the element under the pointer while picking, keeping its label inside the figure', () => {
+    mounted = mount({ tool: 'pick', pickHover: { bbox: [0, 5, 20, 10], label: '短' } })
+    const hover = defined(mounted.svg.querySelector('.da-pick-hover'))
+    expect(hover.textContent).toBe('短')
+    const labelRect = hover.querySelectorAll('rect')[1]
+    expect(labelRect?.getAttribute('x')).toBe('2')
+    expect(labelRect?.getAttribute('y')).toBe('17')
+    expect(labelRect?.getAttribute('width')).toBe('48')
+    act(() => { mounted?.root.unmount() })
+    mounted = mount({ tool: 'pick', pickHover: { bbox: [380, 100, 20, 20], label: '长'.repeat(40) } })
+    const wide = defined(mounted.svg.querySelector('.da-pick-hover'))
+    const wideRect = wide.querySelectorAll('rect')[1]
+    expect(wideRect?.getAttribute('x')).toBe('2')
+    expect(wideRect?.getAttribute('y')).toBe('78')
+    expect(wideRect?.getAttribute('width')).toBe('396')
   })
 
   it('mints ids that do not repeat inside one session', () => {

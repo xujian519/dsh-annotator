@@ -105,6 +105,22 @@ describe('review image', () => {
     expect(svg).toContain('stroke="#e03131"')
   })
 
+  it('numbers each visible mark from its stable number, skips resolved marks, and keeps stroke notes off the picture', () => {
+    const svg = composeReviewSvg(
+      { kind: 'raster', dataUrl: 'data:image/png;base64,AA', width: 100, height: 100 },
+      [
+        { id: 'a', kind: 'arrow', color: '#e03131', points: [[0, 0], [10, 0]], text: '第一条说明', no: 4, status: 'sent' },
+        { id: 'b', kind: 'rect', color: '#1971c2', points: [[10, 10], [30, 30]], text: '已经解决', no: 9, status: 'resolved' },
+      ],
+    )
+    // The badge carries the sidecar number, not the visible-list position.
+    expect(svg).toContain('>4</text>')
+    expect(svg).not.toContain('>9</text>')
+    expect(svg).not.toContain('第一条说明')
+    expect(svg).not.toContain('已经解决')
+    expect(svg).not.toContain('#1971c2')
+  })
+
   it('inlines a vector layer that declares no viewBox', () => {
     const svg = composeReviewSvg(
       { kind: 'svg', markup: '<svg width="3" height="3"><circle r="1"/></svg>', width: 3, height: 3 },

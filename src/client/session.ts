@@ -161,7 +161,9 @@ export function buildAnnotationMessage(
       : (zh
         ? '请按上述标注逐条修复该附图（改生成源，不要涂改导出的位图）；未标注的部分保持不动，改完后逐条回应。'
         : 'Fix the figure for each mark above (change the generating source, not the exported bitmap); leave unmarked parts untouched and answer mark by mark.')
-  return [header, ...files, '', ...summary, ...describeMarks(document, locale), '', closing].join('\n')
+  const blocks = describeMarks(document, locale)
+  const blockLines = blocks.length === 0 ? [] : [blocks.join('\n\n'), '']
+  return [header, ...files, '', ...summary, ...blockLines, closing].join('\n')
 }
 
 /**

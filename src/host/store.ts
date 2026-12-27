@@ -14,12 +14,16 @@ import { dirname, join } from 'node:path'
 import {
   ANNOTATION_VERSION,
   ANNOTATION_VERSION_V2,
+  MARK_INTENTS,
+  MARK_STATUSES,
   type AnnotationDocument,
   type AnnotationMark,
   type FigureBox,
   type FigurePoint,
   type MarkAnchor,
+  type MarkIntent,
   type MarkKind,
+  type MarkStatus,
 } from '../shared/annotation'
 import {
   annotationCandidates,
@@ -39,6 +43,12 @@ export const MAX_REVIEW_BYTES = 24 * 1024 * 1024
 
 /** Longest element selector one anchor may carry. */
 const MAX_SELECTOR_CHARS = 400
+
+/** Longest quoted text one anchor may carry. */
+export const MAX_QUOTE_CHARS = 400
+
+/** Most per-line quote boxes one anchor may carry. */
+export const MAX_QUOTE_RECTS = 16
 
 /** Kinds a mark may declare. */
 const MARK_KINDS: readonly MarkKind[] = ['arrow', 'rect', 'ellipse', 'pen', 'text']
@@ -82,6 +92,18 @@ function readAnchor(value: unknown): MarkAnchor | undefined {
   const raw = value as Record<string, unknown>
   if (typeof raw['tag'] !== 'string') throw new Error('annotation mark anchor needs a tag')
   if (!isBox(raw['bbox'])) throw new Error('annotation mark anchor needs a four-number bbox')
+  const quote = raw['quote']
+  if (quote !== undefined && typeof quote !== 'string') {
+    throw new Error('annotation mark anchor quote must be a string')
+  }
+  const rawRects = raw['rects']
+  let rects: FigureBox[] | undefined
+  if (rawRects !== undefined) {
+    if (!Array.isArray(rawRects) || rawRects.length === 0 || rawRects.length > MAX_QUOTE_RECTS || !rawRects.every(isBox)) {
+      throw new Error(`annotation mark anchor rects must be one to ${MAX_QUOTE_RECTS} four-number boxes`)
+    }
+    rects = rawRects
+  }
   const anchor: MarkAnchor = {
     tag: raw['tag'],
     bbox: raw['bbox'],
@@ -92,6 +114,8 @@ function readAnchor(value: unknown): MarkAnchor | undefined {
     // every other field the browser sends: an anchor beyond this is not one this
     // plugin wrote.
     ...(typeof raw['selector'] === 'string' ? { selector: raw['selector'].slice(0, MAX_SELECTOR_CHARS) } : {}),
+    ...(quote === undefined ? {} : { quote: quote.slice(0, MAX_QUOTE_CHARS) }),
+    ...(rects === undefined ? {} : { rects }),
   }
   return anchor
 }
@@ -146,6 +170,19 @@ function readMark(value: unknown, index: number, figure: { readonly width?: numb
     throw new Error(`annotation mark ${index} is on page ${page} of a ${figure.pageCount}-page document`)
   }
   const anchor = readAnchor(raw['anchor'])
+  const no = readPositiveInteger(raw, 'no')
+  const intent = raw['intent']
+  if (intent !== undefined && (typeof intent !== 'string' || !(MARK_INTENTS as readonly string[]).includes(intent))) {
+    throw new Error(`annotation mark ${index} has unknown intent ${JSON.stringify(intent)}`)
+  }
+  const status = raw['status']
+  if (status !== undefined && (typeof status !== 'string' || !(MARK_STATUSES as readonly string[]).includes(status))) {
+    throw new Error(`annotation mark ${index} has unknown status ${JSON.stringify(status)}`)
+  }
+  const sentAt = raw['sentAt']
+  if (sentAt !== undefined && typeof sentAt !== 'string') {
+    throw new Error(`annotation mark ${index} sentAt must be a string`)
+  }
   return {
     id: raw['id'],
     kind: kind as MarkKind,
@@ -154,6 +191,10 @@ function readMark(value: unknown, index: number, figure: { readonly width?: numb
     ...(typeof raw['text'] === 'string' ? { text: raw['text'] } : {}),
     ...(page === undefined ? {} : { page }),
     ...(anchor === undefined ? {} : { anchor }),
+    ...(no === undefined ? {} : { no }),
+    ...(intent === undefined ? {} : { intent: intent as MarkIntent }),
+    ...(status === undefined ? {} : { status: status as MarkStatus }),
+    ...(sentAt === undefined ? {} : { sentAt }),
   }
 }
 

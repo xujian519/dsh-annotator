@@ -13,7 +13,7 @@
  * which are exactly the figure pixels marks are recorded in.
  * @module dsh-annotator/client/html-dom
  */
-import type { MarkAnchor } from '../shared/annotation'
+import type { FigureBox, MarkAnchor } from '../shared/annotation'
 
 /**
  * Width every document is rendered at, in figure pixels.
@@ -191,5 +191,67 @@ export function anchorInDocument(document: Document | null | undefined, x: numbe
     ...(described.id === '' ? {} : { id: described.id }),
     ...(text === '' ? {} : { text }),
     selector: selectorFor(described, body),
+  }
+}
+
+/** Longest quoted text one anchor carries, in characters. */
+export const QUOTE_TEXT_LIMIT = 200
+
+/** Most per-line boxes one quote carries. */
+export const QUOTE_RECT_LIMIT = 12
+
+/** Ancestors a quote names when the selection sits inside inline wrappers. */
+const QUOTE_BLOCK_SELECTOR = 'p,li,h1,h2,h3,td,th,div,section,article,body'
+
+/**
+ * Describe the text selected inside a rendered document as one quote anchor.
+ *
+ * The selection is read in the frame's own layout pixels, which are already
+ * figure pixels, and then cleared so the surface can draw its own highlight.
+ * A collapsed selection, whitespace-only text, or a range that lays out no box
+ * names nothing and returns undefined.
+ *
+ * @param document - the frame's document, or nothing when the frame is gone.
+ * @returns the quote anchor, or undefined when nothing measurable is selected.
+ */
+export function quoteAnchorInDocument(document_: Document | null | undefined): MarkAnchor | undefined {
+  if (document_ === null || document_ === undefined) return undefined
+  const view = document_.defaultView
+  if (view === null) return undefined
+  const selection = view.getSelection()
+  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return undefined
+  const range = selection.getRangeAt(0)
+  selection.removeAllRanges()
+  const quote = range.toString().trim().replace(/\s+/g, ' ').slice(0, QUOTE_TEXT_LIMIT)
+  if (quote === '') return undefined
+  const rects: FigureBox[] = []
+  for (const rect of Array.from(range.getClientRects())) {
+    if (rect.width <= 0 || rect.height <= 0) continue
+    rects.push([rect.left, rect.top, rect.width, rect.height])
+    if (rects.length >= QUOTE_RECT_LIMIT) break
+  }
+  if (rects.length === 0) return undefined
+  const body = document_.body
+  const container = range.commonAncestorContainer
+  const element = container.nodeType === Node.ELEMENT_NODE ? (container as Element) : container.parentElement
+  if (element === null || body === null) return undefined
+  const described = element.closest(QUOTE_BLOCK_SELECTOR) ?? body
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const box of rects) {
+    minX = Math.min(minX, box[0])
+    minY = Math.min(minY, box[1])
+    maxX = Math.max(maxX, box[0] + box[2])
+    maxY = Math.max(maxY, box[1] + box[3])
+  }
+  return {
+    tag: described.tagName.toLowerCase(),
+    bbox: [minX, minY, maxX - minX, maxY - minY],
+    ...(described.id === '' ? {} : { id: described.id }),
+    selector: selectorFor(described, body),
+    quote,
+    rects,
   }
 }

@@ -179,7 +179,9 @@ function button(host: HTMLElement, label: string): HTMLButtonElement {
 
 /** The toolbar button with one label, when the body renders one at all. */
 function maybeButton(host: HTMLElement, label: string): HTMLButtonElement | undefined {
-  return [...host.querySelectorAll('button')].find(element => element.textContent === label) as HTMLButtonElement | undefined
+  return [...host.querySelectorAll('button')].find(element =>
+    element.textContent === label || element.getAttribute('aria-label') === label,
+  ) as HTMLButtonElement | undefined
 }
 
 /** Click one element inside act, letting the handler's promises settle. */
@@ -190,12 +192,13 @@ async function click(element: Element): Promise<void> {
   })
 }
 
-/** Type into one textarea inside act. */
-async function type(element: HTMLTextAreaElement, value: string): Promise<void> {
+/** Type into one text field inside act. */
+async function type(element: HTMLTextAreaElement | HTMLInputElement, value: string): Promise<void> {
   await act(async () => {
     // React tracks the last value it wrote, so the prototype's own setter has to
     // be the one that changes it; assigning `.value` would look like no change.
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(element, value)
+    const prototype = element.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+    Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(element, value)
     element.dispatchEvent(new Event('input', { bubbles: true }))
     for (let turn = 0; turn < 2; turn += 1) await Promise.resolve()
   })
@@ -221,12 +224,24 @@ async function drawArrow(host: HTMLElement): Promise<void> {
 
 /** Press one key on the window. */
 async function pressKey(key: string, modifiers: { readonly shift?: boolean; readonly bare?: boolean } = {}): Promise<void> {
+  await pressKeyOn(window, key, modifiers)
+}
+
+/** Press one key on one target. */
+async function pressKeyOn(
+  target: EventTarget,
+  key: string,
+  modifiers: { readonly shift?: boolean; readonly bare?: boolean; readonly composing?: boolean } = {},
+): Promise<void> {
   await act(async () => {
-    window.dispatchEvent(new KeyboardEvent('keydown', {
+    target.dispatchEvent(new KeyboardEvent('keydown', {
       key,
       metaKey: modifiers.bare !== true,
+      ctrlKey: false,
       shiftKey: modifiers.shift === true,
+      isComposing: modifiers.composing === true,
       bubbles: true,
+      cancelable: true,
     }))
   })
 }
@@ -357,8 +372,7 @@ describe('saved annotations', () => {
     const withoutSummary: AnnotationDocument = { ...saved }
     delete (withoutSummary as { summary?: string }).summary
     mounted = await svgBody({ annotation: withoutSummary })
-    expect(defined(document.querySelectorAll('textarea')[1]) as HTMLTextAreaElement).toBeDefined()
-    expect((defined(document.querySelectorAll('textarea')[1]) as HTMLTextAreaElement).value).toBe('')
+    expect((defined(document.querySelector('.da-goal-input')) as HTMLInputElement).value).toBe('')
   })
 
   it('ignores an answer that arrives after the panel is gone', async () => {
@@ -398,23 +412,23 @@ describe('editing marks', () => {
     await click(button(document.body, zh.annotate))
     await drawArrow(document.body)
     expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
-    expect(document.querySelector('.da-note')?.textContent).toContain('arrow')
+    expect(document.querySelector('.da-composer')?.textContent).toContain(zh.kindArrow)
+    expect(document.activeElement).toBe(defined(document.querySelector('textarea.da-composer-text')))
   })
 
   it('writes a note onto the selected mark and an overall summary', async () => {
     mounted = await svgBody({ annotation: saved })
     await click(defined(document.querySelector('.da-mark-text')))
-    const textareas = document.querySelectorAll('textarea')
-    await type(defined(textareas[0]), '应指向滑套 34')
-    await type(defined(textareas[1]), '只改这一处')
+    await type(defined(document.querySelector('textarea.da-composer-text')) as HTMLTextAreaElement, '应指向滑套 34')
+    await type(defined(document.querySelector('.da-goal-input')) as HTMLInputElement, '只改这一处')
     expect(defined(document.querySelector('.da-mark-text')).textContent).toContain('应指向滑套 34')
-    expect(defined(textareas[1]).value).toBe('只改这一处')
+    expect((defined(document.querySelector('.da-goal-input')) as HTMLInputElement).value).toBe('只改这一处')
   })
 
-  it('leaves the note box unusable until a mark is selected', async () => {
+  it('shows no note box until a mark is selected', async () => {
     mounted = await svgBody({ annotation: saved })
-    expect((defined(document.querySelectorAll('textarea')[0]) as HTMLTextAreaElement).disabled).toBe(true)
-    expect(document.querySelector('.da-note')?.textContent).not.toContain('·')
+    expect(document.querySelector('.da-composer')).toBeNull()
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
   })
 
   it('undoes and redoes an edit, and clears every mark', async () => {
@@ -427,6 +441,7 @@ describe('editing marks', () => {
     await click(button(document.body, zh.redo))
     expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
     await click(button(document.body, zh.undo))
+    await click(button(document.body, zh.more))
     await click(button(document.body, zh.clear))
     expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
     expect(document.querySelector('.da-hint')?.textContent).toBe(zh.noMarks)
@@ -460,17 +475,22 @@ describe('editing marks', () => {
   it('leaves the clear button alone until there is something to clear', async () => {
     mounted = await svgBody()
     await click(button(document.body, zh.annotate))
-    expect(button(document.body, zh.clear).disabled).toBe(true)
+    await click(button(document.body, zh.more))
+    // Clearing an empty list is refused by the handler, so undo stays empty.
+    await click(button(document.body, zh.clear))
+    expect(button(document.body, zh.undo).disabled).toBe(true)
+    await click(button(document.body, zh.more))
     await drawArrow(document.body)
-    expect(button(document.body, zh.clear).disabled).toBe(false)
+    await click(button(document.body, zh.more))
     await click(button(document.body, zh.clear))
     expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
   })
 
-  it('selects a mark from the list and from the surface', async () => {
+  it('selects a mark from the list and opens its inline composer', async () => {
     mounted = await svgBody({ annotation: saved })
     await click(defined(document.querySelector('.da-mark-text')))
-    expect(document.querySelector('.da-note')?.textContent).toContain('arrow')
+    expect(document.querySelector('.da-composer')?.textContent).toContain(zh.kindArrow)
+    expect((defined(document.querySelector('textarea.da-composer-text')) as HTMLTextAreaElement).value).toBe('标号指错了')
   })
 
   it('labels a mark that has no note yet, and shows where it anchored', async () => {
@@ -483,10 +503,12 @@ describe('editing marks', () => {
     }
     mounted = await svgBody({ annotation: anchored })
     const entries = [...document.querySelectorAll('.da-mark-text')].map(element => element.textContent ?? '')
-    expect(entries[0]).toContain(zh.emptyText)
-    expect(entries[1]).toContain('102')
-    // A text mark draws as a glyph box, a stroke mark as a path.
-    expect(document.querySelectorAll('.da-mark svg')).toHaveLength(2)
+    expect(entries[0]).toBe(zh.emptyText)
+    expect(entries[1]).toBe('图号')
+    expect(document.querySelectorAll('.da-mark-anchor')).toHaveLength(1)
+    expect(defined(document.querySelector('.da-mark-anchor')).textContent).toContain('102')
+    const numbers = [...document.querySelectorAll('.da-mark-num')].map(element => element.textContent)
+    expect(numbers).toEqual(['1', '2'])
   })
 
   it('names an anchor by whatever it says, and shows no label for one that says nothing', async () => {
@@ -498,11 +520,10 @@ describe('editing marks', () => {
       ],
     }
     mounted = await svgBody({ annotation: anchored })
-    const entries = [...document.querySelectorAll('.da-mark-text')].map(element => element.textContent ?? '')
-    // Text before path: the quote is what a reader recognizes, the selector is how
-    // a source reader resolves it.
-    expect(entries[0]).toContain(`${zh.anchor}: 第二段`)
-    expect(entries[1]).not.toContain(zh.anchor)
+    const entries = [...document.querySelectorAll('.da-mark-anchor')].map(element => element.textContent ?? '')
+    expect(entries[0]).toContain('元素文字「第二段」')
+    expect(entries[0]).toContain('选择器 #s > p:nth-of-type(2)')
+    expect(entries[1]).toBe('<g>')
   })
 
   it('switches tools, colours, and back to view mode', async () => {
@@ -510,20 +531,23 @@ describe('editing marks', () => {
     await click(button(document.body, zh.annotate))
     await click(button(document.body, zh.toolRect))
     expect(button(document.body, zh.toolRect).getAttribute('aria-pressed')).toBe('true')
+    await click(button(document.body, zh.color))
     const swatch = defined(document.querySelector('.da-swatch[aria-label="#1971c2"]'))
     await click(swatch)
-    expect(swatch.getAttribute('aria-pressed')).toBe('true')
+    await click(button(document.body, zh.color))
+    expect(defined(document.querySelector('.da-swatch[aria-label="#1971c2"]')).getAttribute('aria-pressed')).toBe('true')
     await click(button(document.body, zh.view))
-    expect(document.querySelector('.da-note')).toBeNull()
+    expect(document.querySelector('.da-composer')).toBeNull()
+    expect(document.querySelector('.da-tray')).toBeNull()
   })
 
   it('clears the note box when the selected mark is deleted', async () => {
     mounted = await svgBody({ annotation: saved })
     await click(defined(document.querySelector('.da-mark-text')))
-    expect(document.querySelector('.da-note')?.textContent).toContain('arrow')
+    expect(document.querySelector('.da-composer')?.textContent).toContain(zh.kindArrow)
     await click(defined(document.querySelector('.da-mark-del')))
-    expect(document.querySelector('.da-note')?.textContent).not.toContain('arrow')
-    expect((defined(document.querySelectorAll('textarea')[0]) as HTMLTextAreaElement).disabled).toBe(true)
+    expect(document.querySelector('.da-composer')).toBeNull()
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
   })
 
   it('leaves every other mark alone while a note is written', async () => {
@@ -542,11 +566,13 @@ describe('editing marks', () => {
     expect(entries[1]).toContain('第二条')
   })
 
-  it('previews a freehand mark at full stroke width in the list', async () => {
+  it('names a freehand mark and lets its card select it', async () => {
     mounted = await svgBody({
       annotation: { ...saved, marks: [{ id: 'm1', kind: 'pen', color: '#2f9e44', points: [[1, 1], [5, 6], [9, 2]] }] },
     })
-    expect(document.querySelector('.da-mark svg path')?.getAttribute('transform')).toBe('scale(1)')
+    expect(defined(document.querySelector('.da-mark-sum')).textContent).toBe(zh.kindPen)
+    await click(defined(document.querySelector('.da-mark-text')))
+    expect(document.querySelector('.da-composer')?.textContent).toContain(zh.kindPen)
   })
 })
 
@@ -624,6 +650,7 @@ describe('saving', () => {
   it('does nothing at all when there is nothing to save', async () => {
     const result = await svgBody()
     mounted = result
+    await click(button(document.body, zh.annotate))
     await click(button(document.body, zh.save))
     expect(result.calls.filter(call => call.init?.method === 'POST')).toHaveLength(0)
   })
@@ -764,7 +791,7 @@ describe('a page a renderer supplies', () => {
       onSummaryChange: (text) => { changed.push(text) },
     })
     await click(button(document.body, zh.annotate))
-    const note = defined([...document.body.querySelectorAll('textarea')][1]) as HTMLTextAreaElement
+    const note = defined(document.querySelector('.da-goal-input')) as HTMLInputElement
     expect(note.value).toBe('整份文档的说明')
     await type(note, '改成这样')
     expect(changed).toEqual(['改成这样'])
@@ -789,7 +816,7 @@ describe('a page a renderer supplies', () => {
     stubFetch()
     mounted = await mountBody({ page: pageSurface(), resourceAddress: PAGE_ADDRESS })
     await click(button(document.body, zh.annotate))
-    const note = defined([...document.body.querySelectorAll('textarea')][1]) as HTMLTextAreaElement
+    const note = defined(document.querySelector('.da-goal-input')) as HTMLInputElement
     await type(note, '自己写一句')
     expect(note.value).toBe('自己写一句')
   })
@@ -937,7 +964,7 @@ describe('a rendered document', () => {
     stubRect(defined(frameDocument.querySelector('#s')), { left: 0, top: 0, width: 1024, height: 800 })
     stubRect(defined(frameDocument.querySelector('#lead')), { left: 0, top: 0, width: 1024, height: 200 })
     await drawOnDocument(document.body)
-    expect(document.body.textContent).toContain(`${zh.anchor}: 第一段`)
+    expect(document.body.textContent).toContain('元素文字「第一段」')
     await click(button(document.body, zh.save))
     const post = result.calls.find(call => call.init?.method === 'POST')
     const body = postBody(post) as {
@@ -1007,6 +1034,9 @@ describe('a rendered document', () => {
       expect(frame()).not.toBeNull()
       expect(document.body.textContent).not.toContain(zh.loading)
       await click(button(document.body, zh.annotate))
+      // A picker or quote tool attaches to no document when the frame has none.
+      await click(button(document.body, zh.toolPick))
+      await click(button(document.body, zh.toolArrow))
       await drawArrow(document.body)
       expect(document.body.textContent).toContain(zh.emptyText)
     } finally {
@@ -1014,3 +1044,614 @@ describe('a rendered document', () => {
     }
   })
 })
+
+describe('P1 chrome: tiers, inline composer, tray and shortcuts', () => {
+  const twoMarks: AnnotationDocument = {
+    ...saved,
+    marks: [
+      { id: 'm1', kind: 'arrow', color: '#e03131', points: [[10, 10], [40, 30]], text: '第一条' },
+      { id: 'm2', kind: 'rect', color: '#1971c2', points: [[2, 2], [8, 8]] },
+    ],
+  }
+
+  it('marks full, compact, tiny and rail tiers by pane width', async () => {
+    mounted = await svgBody()
+    expect(defined(document.querySelector('.da-root')).className).toContain('da-tier-full')
+    expect(defined(document.querySelector('.da-mode-seg button')).textContent).toBe(zh.view)
+    await click(button(document.body, zh.annotate))
+    expect(document.querySelectorAll('.da-tool-btn')).toHaveLength(7)
+    await act(async () => { mounted?.root.unmount() })
+    mounted = await svgBody({}, {}, { stageWidth: 500 })
+    expect(defined(document.querySelector('.da-root')).className).toContain('da-tier-compact')
+    expect(defined(document.querySelector('.da-mode-seg button')).textContent).toBe('')
+    await click(button(document.body, zh.annotate))
+    expect(document.querySelectorAll('.da-tool-btn')).toHaveLength(7)
+    await act(async () => { mounted?.root.unmount() })
+    mounted = await svgBody({}, {}, { stageWidth: 900 })
+    expect(defined(document.querySelector('.da-root')).className).toContain('da-tier-rail')
+  })
+
+  it('keeps core tools on the tiny toolbar and puts the rest in the more menu', async () => {
+    mounted = await svgBody({ annotation: saved }, {}, { stageWidth: 320 })
+    expect(defined(document.querySelector('.da-root')).className).toContain('da-tier-tiny')
+    expect(document.querySelectorAll('.da-tool-extra')).toHaveLength(3)
+    await click(button(document.body, zh.annotate))
+    // The saved mark opens annotate mode; selecting a hidden tool swaps the more glyph.
+    await click(button(document.body, zh.moreTools))
+    expect(document.querySelector('.da-menu-label')?.textContent).toBe(zh.moreTools)
+    expect(document.querySelector('.da-menu-pop')?.textContent).toContain(zh.toolEllipse)
+    await click(defined(document.querySelector('.da-menu-pop [aria-label="' + zh.toolPen + '"]')))
+    expect(button(document.body, `${zh.moreTools} · ${zh.toolPen}`)).toBeDefined()
+    // Deleting the mark enables undo; the menu runs undo and redo.
+    await click(defined(document.querySelector('.da-mark-del')))
+    await click(defined(document.querySelector('.da-more-btn')))
+    await click(defined([...document.querySelectorAll('.da-menu-pop button')].find(el => el.getAttribute('aria-label') === zh.undo) as HTMLButtonElement))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+    await click(defined(document.querySelector('.da-more-btn')))
+    await click(defined([...document.querySelectorAll('.da-menu-pop button')].find(el => el.getAttribute('aria-label') === zh.redo) as HTMLButtonElement))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
+  })
+
+  it('toggles the colour popover and closes it when another control is used', async () => {
+    mounted = await svgBody()
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.color))
+    expect(document.querySelectorAll('.da-swatch')).toHaveLength(5)
+    await click(button(document.body, zh.color))
+    expect(document.querySelectorAll('.da-swatch')).toHaveLength(0)
+    await click(button(document.body, zh.more))
+    await click(button(document.body, zh.color))
+    expect(document.querySelectorAll('.da-swatch')).toHaveLength(5)
+    await click(button(document.body, zh.more))
+    expect(document.querySelector('.da-menu-pop')).not.toBeNull()
+  })
+
+  it('opens the shortcuts dialog from the menu and the keyboard, and closes it', async () => {
+    mounted = await svgBody()
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.more))
+    await click(button(document.body, zh.shortcuts))
+    expect(document.querySelector('.da-modal')).not.toBeNull()
+    expect(document.body.textContent).toContain(zh.shortcutsHint)
+    expect(document.body.textContent).toContain('⌘ Enter')
+    await click(button(document.body, zh.shortcutsClose))
+    expect(document.querySelector('.da-modal')).toBeNull()
+    await pressKey('?', { bare: true })
+    expect(document.querySelector('.da-modal')).not.toBeNull()
+    await pressKey('Escape', { bare: true })
+    expect(document.querySelector('.da-modal')).toBeNull()
+  })
+
+  it('collapses and expands the tray', async () => {
+    mounted = await svgBody({ annotation: saved })
+    expect(document.querySelector('.da-goal-input')).not.toBeNull()
+    await click(defined(document.querySelector('.da-tray-toggle')))
+    expect(defined(document.querySelector('.da-tray')).className).toContain('da-tray-collapsed')
+    expect(document.querySelector('.da-goal-input')).toBeNull()
+    expect(document.querySelector('.da-tray-foot')).toBeNull()
+    expect(defined(document.querySelector('.da-tray-toggle')).getAttribute('aria-expanded')).toBe('false')
+    await click(defined(document.querySelector('.da-tray-toggle')))
+    expect(document.querySelector('.da-goal-input')).not.toBeNull()
+  })
+
+  it('runs every inline composer control and keyboard path', async () => {
+    mounted = await svgBody({ annotation: saved })
+    await click(defined(document.querySelector('.da-mark-text')))
+    const composer = defined(document.querySelector('.da-composer'))
+    expect(composer.getAttribute('style')).toContain('left: 8px')
+    const textarea = defined(document.querySelector('textarea.da-composer-text')) as HTMLTextAreaElement
+    // IME composition Enter is ignored.
+    await pressKeyOn(textarea, 'Enter', { bare: true, composing: true })
+    expect(document.querySelector('.da-composer')).not.toBeNull()
+    // Shift+Enter and ordinary keys keep it open.
+    await pressKeyOn(textarea, 'Enter', { bare: true, shift: true })
+    await pressKeyOn(textarea, 'a', { bare: true })
+    expect(document.querySelector('.da-composer')).not.toBeNull()
+    await pressKeyOn(textarea, 'Enter', { bare: true })
+    expect(document.querySelector('.da-composer')).toBeNull()
+    // Close button.
+    await click(defined(document.querySelector('.da-mark-text')))
+    await click(defined(document.querySelector('.da-composer [aria-label="' + zh.close + '"]')))
+    expect(document.querySelector('.da-composer')).toBeNull()
+    // Done button.
+    await click(defined(document.querySelector('.da-mark-text')))
+    await click(defined([...document.querySelectorAll('.da-composer button')].find(el => el.textContent === zh.done) as HTMLButtonElement))
+    expect(document.querySelector('.da-composer')).toBeNull()
+    // Escape in the textarea closes it; Delete removes the mark.
+    await click(defined(document.querySelector('.da-mark-text')))
+    await pressKeyOn(defined(document.querySelector('textarea.da-composer-text')), 'Escape', { bare: true })
+    expect(document.querySelector('.da-composer')).toBeNull()
+    await click(defined(document.querySelector('.da-mark-text')))
+    await click(defined(document.querySelector('.da-composer .da-foot-btn')))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
+  })
+
+  it('links tray hover to the canvas and clears hover when its mark goes', async () => {
+    mounted = await svgBody({ annotation: twoMarks })
+    const cards = [...document.querySelectorAll('.da-mark')]
+    await act(async () => {
+      cards[0]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+    })
+    expect(document.querySelector('path[stroke="#4c8dff"]')).not.toBeNull()
+    await act(async () => {
+      cards[0]?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+    })
+    expect(document.querySelector('path[stroke="#4c8dff"]')).toBeNull()
+    // Leaving a card that was not the hovered one keeps the hovered id.
+    await act(async () => {
+      cards[0]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+      cards[1]?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+    })
+    expect(document.querySelector('path[stroke="#4c8dff"]')).not.toBeNull()
+    // Removing another mark keeps the hovered id; removing the hovered mark clears it.
+    await act(async () => {
+      cards[0]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+    })
+    await click(defined(cards[1]?.querySelector('.da-mark-del')))
+    await act(async () => {
+      cards[0]?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+    })
+    await act(async () => {
+      cards[0]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+    })
+    await click(defined(cards[0]?.querySelector('.da-mark-del')))
+    expect(document.querySelector('path[stroke="#4c8dff"]')).toBeNull()
+  })
+
+  it('copies the mark list, tolerates a missing clipboard, and refuses an empty list', async () => {
+    mounted = await svgBody()
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.copyMessage))
+    expect(document.querySelector('.da-toast')).toBeNull()
+    await act(async () => { mounted?.root.unmount() })
+    mounted = await svgBody({ annotation: saved })
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn(async (_text: string) => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await click(button(document.body, zh.copyMessage))
+      expect(writeText).toHaveBeenCalledTimes(1)
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('标号指错了'))
+    } finally {
+      if (descriptor === undefined) delete (navigator as unknown as { clipboard?: unknown }).clipboard
+      else Object.defineProperty(navigator, 'clipboard', descriptor)
+    }
+    await click(button(document.body, zh.copyMessage))
+    expect(document.querySelector('.da-toast')?.textContent).toContain(zh.copied)
+  })
+
+  it('routes window shortcuts: tools, Escape, Delete, and ignoring text fields', async () => {
+    mounted = await svgBody({ annotation: twoMarks })
+    await pressKey('v', { bare: true })
+    expect(defined(document.querySelector('[aria-label="' + zh.toolSelect + '"]')).getAttribute('aria-pressed')).toBe('true')
+    await pressKey('r', { bare: true })
+    expect(defined(document.querySelector('[aria-label="' + zh.toolRect + '"]')).getAttribute('aria-pressed')).toBe('true')
+    // Number keys pick a colour; unknown keys and Escape idle do nothing.
+    await pressKey('2', { bare: true })
+    await click(button(document.body, zh.color))
+    expect(defined(document.querySelector('.da-swatch[aria-label="#1971c2"]')).getAttribute('aria-pressed')).toBe('true')
+    await click(button(document.body, zh.color))
+    await pressKey('q', { bare: true })
+    expect(defined(document.querySelector('[aria-label="' + zh.toolRect + '"]')).getAttribute('aria-pressed')).toBe('true')
+    await pressKey('Escape', { bare: true })
+    expect(defined(document.querySelector('[aria-label="' + zh.toolSelect + '"]')).getAttribute('aria-pressed')).toBe('true')
+    // Selecting a mark opens the composer; Escape clears it, Delete removes the mark.
+    await click(defined(document.querySelector('.da-mark-text')))
+    expect(document.querySelector('.da-composer')).not.toBeNull()
+    await pressKeyOn(window, 'a', { bare: true })
+    expect(document.querySelector('.da-composer')).not.toBeNull()
+    await pressKey('Escape', { bare: true })
+    expect(document.querySelector('.da-composer')).toBeNull()
+    // A key aimed at a field is ignored: textarea, input, contenteditable.
+    await click(defined(document.querySelector('.da-mark-text')))
+    const textarea = defined(document.querySelector('textarea.da-composer-text'))
+    await pressKeyOn(textarea, 'z')
+    await pressKeyOn(textarea, 'Enter')
+    await pressKeyOn(textarea, 'a', { bare: true })
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(2)
+    const goal = defined(document.querySelector('.da-goal-input'))
+    await pressKeyOn(goal, 'z')
+    await pressKeyOn(goal, 'a', { bare: true })
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(2)
+    const editable = document.createElement('div')
+    editable.contentEditable = 'true'
+    document.body.append(editable)
+    await pressKeyOn(editable, 'a', { bare: true })
+    await pressKeyOn(editable, 'z')
+    editable.remove()
+    // With no selection Delete does nothing; with one it removes.
+    await pressKey('Escape', { bare: true })
+    await pressKey('Delete', { bare: true })
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(2)
+    await click(defined(document.querySelector('.da-mark-text')))
+    await pressKeyOn(window, 'Delete', { bare: true })
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+    // Tools are ignored in view mode; shortcuts dialog swallows tool keys.
+    await click(button(document.body, zh.toolSelect))
+    await click(button(document.body, zh.view))
+    await pressKey('r', { bare: true })
+    await click(button(document.body, zh.annotate))
+    expect(defined(document.querySelector('[aria-label="' + zh.toolSelect + '"]')).getAttribute('aria-pressed')).toBe('true')
+    await pressKey('?', { bare: true })
+    await pressKeyOn(document, 'r', { bare: true })
+    expect(defined(document.querySelector('[aria-label="' + zh.toolSelect + '"]')).getAttribute('aria-pressed')).toBe('true')
+    await pressKey('Escape', { bare: true })
+  })
+
+  it('sends with Cmd/Ctrl+Enter, except while typing, in view mode, or for a page body', async () => {
+    const { sessions, prompts } = stubSessions()
+    mounted = await svgBody({ annotation: saved }, { sessions })
+    await pressKey('Enter')
+    expect(prompts).toHaveLength(1)
+    // Typing in the composer ignores it.
+    await click(defined(document.querySelector('.da-mark-text')))
+    await pressKeyOn(defined(document.querySelector('textarea.da-composer-text')), 'Enter')
+    expect(prompts).toHaveLength(1)
+    // View mode ignores it.
+    await click(button(document.body, zh.view))
+    await pressKey('Enter')
+    expect(prompts).toHaveLength(1)
+    // A page body leaves document actions to its owner.
+    await act(async () => { mounted?.root.unmount() })
+    const calls = stubFetch()
+    mounted = await mountBody({
+      page: { dataUrl: 'data:image/png;base64,cG', width: 600, height: 800 },
+      resourceAddress: 'dsh-resource://file/session/s1/report.pdf',
+      mode: 'annotate',
+    })
+    await pressKey('Enter')
+    expect(calls.filter(call => call.init?.method === 'POST')).toHaveLength(0)
+  })
+
+  it('shows an info toast while a save is in flight', async () => {
+    let finish: (() => void) | undefined
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        await new Promise<void>((resolve) => { finish = resolve })
+        return { json: async () => ({ ok: true, annotationPath: '/w/fig.annot.json', annotatedImagePath: '/w/fig.annot.png' }), status: 200 }
+      }
+      return { json: async () => hostPayload({ annotation: saved }), status: 200 }
+    }))
+    mounted = await mountBody({ content: { kind: 'bytes', data: svgBytes() }, resourceAddress: SVG_ADDRESS })
+    await click(button(document.body, zh.save))
+    expect(document.querySelector('.da-toast')?.textContent).toContain(zh.saving)
+    await act(async () => {
+      finish?.()
+      for (let turn = 0; turn < 8; turn += 1) await Promise.resolve()
+    })
+    expect(document.querySelector('.da-toast')?.textContent).toContain(zh.saved)
+  })
+
+  it('fits the zoom from the percentage pill and handles stage scrolls', async () => {
+    mounted = await svgBody({}, {}, { stageWidth: 500 })
+    const surface = defined(document.querySelector('.da-surface')) as HTMLElement
+    const stage = defined(document.querySelector('.da-stage'))
+    await act(async () => { stage.dispatchEvent(new Event('scroll', { bubbles: false })) })
+    await click(defined(document.querySelector('.da-pill-pct')))
+    expect(surface.style.width).toBe('300px')
+    await click(button(document.body, zh.annotate))
+    await drawArrow(document.body)
+    await act(async () => { stage.dispatchEvent(new Event('scroll', { bubbles: false })) })
+    await click(defined(document.querySelector('.da-pill-btn[aria-label="' + zh.zoomIn + '"]')))
+    await act(async () => { stage.dispatchEvent(new Event('scroll', { bubbles: false })) })
+    await click(defined(document.querySelector('.da-pill-pct')))
+    expect(surface.style.width).toBe('300px')
+  })
+})
+
+describe('P2 closed loop: picking, quoting, intent and status', () => {
+  /** Fire one DOM event inside act and let React settle. */
+  async function fire(target: EventTarget, event: Event): Promise<void> {
+    await act(async () => {
+      target.dispatchEvent(event)
+      for (let turn = 0; turn < 4; turn += 1) await Promise.resolve()
+    })
+  }
+
+  /** A document with one open, one sent and one resolved mark. */
+  const stateMarks: AnnotationDocument = {
+    ...saved,
+    marks: [
+      { id: 'm1', kind: 'arrow', color: '#e03131', points: [[10, 10], [40, 30]], text: '第一条', no: 3, intent: 'fix', status: 'open' },
+      { id: 'm2', kind: 'rect', color: '#1971c2', points: [[2, 2], [8, 8]], text: '已发送', no: 5, intent: 'suggest', status: 'sent', sentAt: '2026-01-02T00:00:00.000Z' },
+      { id: 'm3', kind: 'ellipse', color: '#2f9e44', points: [[20, 20], [50, 60]], text: '已解决', no: 7, intent: 'question', status: 'resolved' },
+    ],
+  }
+
+  it('numbers new marks from the owner when one is supplied', async () => {
+    const result = await svgBody({}, { nextMarkNo: () => 9 })
+    mounted = result
+    await click(button(document.body, zh.annotate))
+    await drawArrow(document.body)
+    expect(defined(document.querySelector('.da-mark-num')).textContent).toBe('9')
+    await click(button(document.body, zh.save))
+    const post = result.calls.find(call => call.init?.method === 'POST')
+    const body = postBody(post) as { annotation: { marks: { no?: number; intent?: string; status?: string }[] } }
+    expect(body.annotation.marks[0]).toMatchObject({ no: 9, intent: 'fix', status: 'open' })
+  })
+
+  it('lists open and resolved marks, switches intent, and closes the resolve/reopen loop', async () => {
+    mounted = await svgBody({ annotation: stateMarks })
+    expect(defined(document.querySelector('.da-count')).textContent).toBe('2')
+    const cards = [...document.querySelectorAll('.da-marks > .da-mark')]
+    expect(cards).toHaveLength(2)
+    expect(cards.map(card => card.querySelector('.da-mark-num')?.textContent)).toEqual(['3', '5'])
+    expect(cards[0]?.querySelector('.da-intent')?.textContent).toBe(zh.intentFix)
+    expect(cards[0]?.querySelector('.da-chip-status')).toBeNull()
+    expect(cards[1]?.querySelector('.da-intent')?.textContent).toBe(zh.intentSuggest)
+    expect(cards[1]?.querySelector('.da-chip-status')?.textContent).toBe(zh.statusSent)
+    expect(button(document.body, zh.saveAndSend).textContent).toContain('2')
+
+    // The composer edits intent and keeps the stable number.
+    await click(defined(cards[0]?.querySelector('.da-mark-text')))
+    expect(defined(document.querySelector('.da-composer .da-mark-num')).textContent).toBe('3')
+    const intentButtons = [...document.querySelectorAll('.da-composer .da-intent-btn')]
+    expect(intentButtons).toHaveLength(3)
+    expect(defined(intentButtons[0]).getAttribute('aria-pressed')).toBe('true')
+    await click(defined(intentButtons[1]))
+    expect(defined(intentButtons[1]).getAttribute('aria-pressed')).toBe('true')
+    expect(defined(intentButtons[0]).getAttribute('aria-pressed')).toBe('false')
+    expect(defined(cards[0]?.querySelector('.da-intent')).textContent).toBe(zh.intentSuggest)
+    await click(button(document.body, zh.close))
+
+    // Resolving a sent mark moves it under the collapsed resolved group.
+    const sentCard = defined(document.querySelectorAll('.da-marks > .da-mark')[1])
+    await click(defined(sentCard.querySelector('.da-mark-act')))
+    expect(defined(document.querySelector('.da-count')).textContent).toBe('1')
+    const toggle = defined(document.querySelector('.da-resolved-toggle'))
+    expect(toggle.textContent).toContain(`${zh.statusResolved} (2)`)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelectorAll('.da-mark-resolved')).toHaveLength(0)
+    await click(toggle)
+    expect(defined(document.querySelector('.da-resolved-toggle')).getAttribute('aria-expanded')).toBe('true')
+    const resolvedCards = [...document.querySelectorAll('.da-mark-resolved')]
+    expect(resolvedCards).toHaveLength(2)
+    expect(resolvedCards[0]?.querySelector('.da-chip-status')?.textContent).toBe(zh.statusResolved)
+    // Reopening puts the mark back among the open ones as sent.
+    await click(defined(resolvedCards[0]?.querySelector('.da-mark-act')))
+    expect(defined(document.querySelector('.da-count')).textContent).toBe('2')
+    expect(defined(document.querySelector('.da-resolved-toggle')).textContent).toContain(`${zh.statusResolved} (1)`)
+    // Collapse the group again.
+    await click(defined(document.querySelector('.da-resolved-toggle')))
+    expect(document.querySelectorAll('.da-mark-resolved')).toHaveLength(0)
+    expect(defined(document.querySelector('.da-count')).textContent).toBe('2')
+  })
+
+  it('offers Resend when every open mark was already sent', async () => {
+    const sentDoc: AnnotationDocument = {
+      ...saved,
+      marks: [
+        { ...defined(saved.marks[0]), no: 1, status: 'sent', sentAt: '2026-01-02T00:00:00.000Z' },
+        { id: 'm2', kind: 'rect', color: '#1971c2', points: [[2, 2], [8, 8]], no: 2, intent: 'suggest', status: 'sent', sentAt: '2026-01-02T00:00:00.000Z' },
+      ],
+    }
+    mounted = await svgBody({ annotation: sentDoc })
+    expect(button(document.body, zh.saveAndSend).textContent).toBe(zh.resendCount.replace('{count}', '2'))
+  })
+
+  it('sends open marks as sent with a timestamp, keeps resolved marks out of the message, and stays resendable', async () => {
+    const sendDoc: AnnotationDocument = {
+      ...saved,
+      marks: [
+        { ...defined(saved.marks[0]), id: 'a', no: 2, intent: 'fix', status: 'open', text: '要改这里' },
+        { id: 'b', kind: 'rect', color: '#1971c2', points: [[2, 2], [8, 8]], no: 4, intent: 'question', status: 'resolved', text: '已经解决' },
+      ],
+    }
+    const { sessions, prompts } = stubSessions()
+    const result = await svgBody({ annotation: sendDoc }, { sessions })
+    mounted = result
+    await click(button(document.body, zh.saveAndSend))
+    const post = result.calls.find(call => call.init?.method === 'POST')
+    const body = postBody(post) as {
+      annotation: { marks: { id: string; no?: number; status?: string; sentAt?: string }[] }
+    }
+    expect(body.annotation.marks[0]).toMatchObject({ id: 'a', no: 2, status: 'sent' })
+    expect(typeof body.annotation.marks[0]?.sentAt).toBe('string')
+    expect(body.annotation.marks[1]).toMatchObject({ id: 'b', no: 4, status: 'resolved' })
+    expect(body.annotation.marks[1]?.sentAt).toBeUndefined()
+    expect(prompts).toHaveLength(1)
+    const text = (defined(prompts[0]) as { readonly text?: string }[]).map(part => part.text ?? '').join('\n')
+    expect(text).toContain('② [修改]')
+    expect(text).toContain('要改这里')
+    expect(text).not.toContain('已经解决')
+    // The delivered marks are now shown as sent and the button offers a resend.
+    expect(document.querySelector('.da-chip-status')?.textContent).toBe(zh.statusSent)
+    expect(button(document.body, zh.saveAndSend).textContent).toBe(zh.resendCount.replace('{count}', '1'))
+  })
+
+  it('refuses to deliver when only resolved marks remain', async () => {
+    const resolvedDoc: AnnotationDocument = {
+      ...saved,
+      marks: [{ ...defined(saved.marks[0]), id: 'r', no: 1, status: 'resolved' }],
+    }
+    const { sessions, prompts } = stubSessions()
+    const result = await svgBody({ annotation: resolvedDoc }, { sessions })
+    mounted = result
+    expect(button(document.body, zh.saveAndSend).disabled).toBe(true)
+    await pressKey('Enter')
+    expect(prompts).toHaveLength(0)
+    expect(result.calls.filter(call => call.init?.method === 'POST')).toHaveLength(0)
+  })
+
+  it('picks an inline SVG element, highlights it, and turns it into an anchored mark', async () => {
+    mounted = await svgBody()
+    const host = defined(document.querySelector('.da-figure-host')) as HTMLElement
+    const text = defined(host.querySelector('text'))
+    stubRect(host, { left: 0, top: 0, width: 200, height: 100 })
+    stubRect(text, { left: 10, top: 5, width: 60, height: 20 })
+
+    // Outside pick mode pointers do nothing.
+    await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 10 }))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    await fire(host, new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+    await fire(host, new MouseEvent('click', { bubbles: true, clientX: 20, clientY: 10 }))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
+
+    await click(button(document.body, zh.annotate))
+    // The arrow tool is not the picker either.
+    await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 10 }))
+    await fire(host, new MouseEvent('click', { bubbles: true, clientX: 20, clientY: 10 }))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
+
+    await click(button(document.body, zh.toolPick))
+    await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 10 }))
+    expect(defined(document.querySelector('.da-pick-hover')).textContent).toContain('元素文字「102」')
+    await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 190, clientY: 90 }))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 10 }))
+    await fire(host, new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    await click(host)
+    // Clicking empty figure space adds nothing; clicking the element adds one mark.
+    await fire(host, new MouseEvent('click', { bubbles: true, clientX: 190, clientY: 90 }))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
+    await fire(host, new MouseEvent('click', { bubbles: true, clientX: 20, clientY: 10 }))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+    expect(defined(document.querySelector('.da-composer-anchor')).textContent).toContain('元素文字「102」')
+    expect(defined(document.querySelector('.da-composer-kind')).textContent).toBe(zh.kindElement)
+    expect(defined(document.querySelector('.da-mark-sum')).textContent).toContain(zh.kindElement)
+  })
+
+  it('picks an element inside a rendered document and updates the hover highlight', async () => {
+    const result = { ...(await (async () => {
+      // Mount through the same helpers as the rendered-document block below.
+      return await mountHtmlForPick()
+    })()) }
+    mounted = result
+    expect(result.frame.getAttribute('data-tool')).toBe('select')
+    await click(button(document.body, zh.annotate))
+    expect(result.frame.getAttribute('data-tool')).toBe('arrow')
+    await click(button(document.body, zh.toolPick))
+    expect(result.frame.getAttribute('data-tool')).toBe('pick')
+    const doc = result.doc
+    stubRect(defined(doc.querySelector('#s')), { left: 0, top: 0, width: 1024, height: 800 })
+    stubRect(defined(doc.querySelector('#lead')), { left: 0, top: 0, width: 1024, height: 200 })
+    await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 50 }))
+    expect(defined(document.querySelector('.da-pick-hover')).textContent).toContain('元素文字「第一段」')
+    await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 1000, clientY: 1700 }))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 50 }))
+    await fire(doc.documentElement, new MouseEvent('mouseleave'))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    // Empty space adds nothing; the element adds one anchored mark.
+    await fire(doc, new MouseEvent('click', { bubbles: true, clientX: 1000, clientY: 1700 }))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
+    await fire(doc, new MouseEvent('click', { bubbles: true, clientX: 50, clientY: 50 }))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+    expect(defined(document.querySelector('.da-composer-anchor')).textContent).toContain('元素文字「第一段」')
+    // Leaving annotate mode detaches the picker listeners.
+    await click(button(document.body, zh.view))
+    expect(result.frame.getAttribute('data-tool')).toBe('select')
+    await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 50 }))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+  })
+
+  it('quotes selected text inside a rendered document and ignores a collapsed selection', async () => {
+    const result = await mountHtmlForPick()
+    mounted = result
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.toolQuote))
+    expect(result.frame.getAttribute('data-tool')).toBe('quote')
+    const doc = result.doc
+    expect(result.frame.contentDocument).toBe(doc)
+    const lead = defined(doc.querySelector('#lead'))
+    let collapsed = false
+    let removed = 0
+    const range = {
+      toString: () => '第一段',
+      getClientRects: () => [{ left: 0, top: 0, width: 100, height: 20 }],
+      commonAncestorContainer: lead,
+    }
+    const selection = {
+      rangeCount: 1,
+      get isCollapsed() { return collapsed },
+      getRangeAt: () => range,
+      removeAllRanges: () => { removed += 1 },
+    }
+    Object.defineProperty(doc, 'defaultView', { configurable: true, value: { getSelection: () => selection } })
+    await fire(doc, new MouseEvent('mouseup', { bubbles: true }))
+    expect(removed).toBe(1)
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+    expect(defined(document.querySelector('.da-composer-anchor')).textContent).toContain('引文「第一段」')
+    expect(defined(document.querySelector('.da-composer-kind')).textContent).toBe(zh.kindQuote)
+    expect(defined(document.querySelector('.da-mark-sum')).textContent).toContain(zh.kindQuote)
+    collapsed = true
+    await fire(doc, new MouseEvent('mouseup', { bubbles: true }))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+    // Turning the mode off detaches the quote listener.
+    collapsed = false
+    await click(button(document.body, zh.view))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(0)
+    await fire(doc, new MouseEvent('mouseup', { bubbles: true }))
+    await click(button(document.body, zh.annotate))
+    expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
+  })
+
+  it('drops a picker or quote tool when the body switches to a surface that has none', async () => {
+    stubFetch()
+    const html = '<!doctype html><html><body><p>第一段</p></body></html>'
+    mounted = await mountBody({
+      content: { kind: 'bytes', data: new TextEncoder().encode(html) },
+      resourceAddress: 'dsh-resource://file/session/s1/report.html',
+    })
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.toolQuote))
+    expect(defined(document.querySelector('[aria-label="' + zh.toolQuote + '"]')).getAttribute('aria-pressed')).toBe('true')
+    await act(async () => {
+      mounted?.root.render(<AnnotatorBody content={{ kind: 'bytes', data: svgBytes() }} resourceAddress={SVG_ADDRESS} />)
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve()
+    })
+    expect(document.querySelector('[aria-label="' + zh.toolQuote + '"]')).toBeNull()
+    expect(defined(document.querySelector('[aria-label="' + zh.toolArrow + '"]')).getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+/** Mount a rendered-document body through its own frame and host stubs for the P2 tests. */
+async function mountHtmlForPick(): Promise<{
+  readonly root: Root
+  readonly frame: HTMLIFrameElement
+  readonly doc: Document
+}> {
+  const HTML = '<!doctype html><html><head><title>报告</title></head>'
+    + '<body><section id="s"><p id="lead">第一段</p><p>第二段</p></section></body></html>'
+  const ADDRESS = 'dsh-resource://file/session/s1/report.html'
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') return { json: async () => ({ ok: true, annotationPath: '/w/report.html.annot.json', reviewPath: null }), status: 200 }
+    return {
+      json: async () => ({
+        ok: true,
+        figure: { path: '/w/report.html', mediaType: 'text/html', sha256: 'b'.repeat(64) },
+        annotation: null,
+      }),
+      status: 200,
+    }
+  }))
+  const resizeCallbacks: (() => void)[] = []
+  vi.stubGlobal('ResizeObserver', class {
+    /** @param callback - the observer callback kept so the test can fire a layout pass. */
+    constructor(callback: () => void) { resizeCallbacks.push(callback) }
+    /** @param _target - the observed element. */
+    observe(_target: Element): void {}
+    /** Stop observing. */
+    disconnect(): void {}
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(
+      <AnnotatorBody
+        content={{ kind: 'bytes', data: new TextEncoder().encode(HTML) }}
+        resourceAddress={ADDRESS}
+      />,
+    )
+  })
+  const frame = defined(document.querySelector('iframe.da-html')) as HTMLIFrameElement
+  const doc = defined(frame.contentDocument)
+  Object.defineProperty(doc.documentElement, 'scrollHeight', { configurable: true, get: () => 1843 })
+  await act(async () => {
+    for (const callback of resizeCallbacks) callback()
+  })
+  return { root, frame, doc }
+}

@@ -7,9 +7,14 @@ import type { AnnotationDocument, AnnotationMark, MarkKind } from '../src/shared
 import {
   ANNOTATION_VERSION,
   ANNOTATION_VERSION_V2,
+  anchorDetail,
+  anchorHeadline,
   annotatedPages,
+  describeAnchorParts,
   describeFigureScope,
+  describeIntent,
   describeMark,
+  describeMarkList,
   describeMarks,
   pageFileSuffix,
 } from '../src/shared/annotation'
@@ -128,6 +133,54 @@ describe('document validation', () => {
     })
     expect(() => readAnnotationDocument(withAnchor('anchor'))).toThrow(/anchor must be an object/)
     expect(() => readAnnotationDocument(withAnchor({ bbox: [0, 0, 1, 1] }))).toThrow(/needs a tag/)
+  })
+
+  it('validates the P2 locator and state fields, and caps what it stores', () => {
+    const withMark = (mark: unknown): unknown => ({ ...document_, marks: [mark] })
+    const base = { id: 'x', kind: 'pen', color: '#000', points: [[0, 0]] }
+    const rects = [[0, 0, 40, 20], [0, 20, 30, 20]]
+    const parsed = readAnnotationDocument(withMark({
+      ...base,
+      no: 7,
+      intent: 'suggest',
+      status: 'sent',
+      sentAt: '2026-01-02T00:00:00.000Z',
+      anchor: { tag: 'p', bbox: [0, 0, 40, 40], quote: '这段文字', rects },
+    }))
+    expect(defined(parsed.marks[0])).toMatchObject({
+      no: 7,
+      intent: 'suggest',
+      status: 'sent',
+      sentAt: '2026-01-02T00:00:00.000Z',
+    })
+    expect(defined(parsed.marks[0]).anchor).toEqual({ tag: 'p', bbox: [0, 0, 40, 40], quote: '这段文字', rects })
+    const capped = readAnnotationDocument(withMark({
+      ...base,
+      anchor: { tag: 'p', bbox: [0, 0, 1, 1], quote: '字'.repeat(500) },
+    }))
+    expect(defined(defined(capped.marks[0]).anchor).quote).toHaveLength(400)
+  })
+
+  it('rejects malformed P2 fields field by field', () => {
+    const withMark = (mark: unknown): unknown => ({ ...document_, marks: [mark] })
+    const base = { id: 'x', kind: 'pen', color: '#000', points: [[0, 0]] }
+    const withAnchor = (anchor: unknown): unknown => withMark({ ...base, anchor })
+    expect(() => readAnnotationDocument(withAnchor('anchor'))).toThrow(/anchor must be an object/)
+    expect(() => readAnnotationDocument(withAnchor({ tag: 'p', bbox: [0, 0, 1, 1], quote: 7 }))).toThrow(/quote must be a string/)
+    expect(() => readAnnotationDocument(withAnchor({ tag: 'p', bbox: [0, 0, 1, 1], rects: 'none' }))).toThrow(/rects must be/)
+    expect(() => readAnnotationDocument(withAnchor({ tag: 'p', bbox: [0, 0, 1, 1], rects: [] }))).toThrow(/rects must be/)
+    expect(() => readAnnotationDocument(withAnchor({
+      tag: 'p', bbox: [0, 0, 1, 1], rects: Array.from({ length: 17 }, () => [0, 0, 1, 1]),
+    }))).toThrow(/rects must be/)
+    expect(() => readAnnotationDocument(withAnchor({ tag: 'p', bbox: [0, 0, 1, 1], rects: [[0, 0, 1]] }))).toThrow(/rects must be/)
+    for (const no of [0, -1, 1.5, '2']) {
+      expect(() => readAnnotationDocument(withMark({ ...base, no }))).toThrow(/no must be a positive integer/)
+    }
+    expect(() => readAnnotationDocument(withMark({ ...base, intent: 'rewrite' }))).toThrow(/unknown intent/)
+    expect(() => readAnnotationDocument(withMark({ ...base, intent: 1 }))).toThrow(/unknown intent/)
+    expect(() => readAnnotationDocument(withMark({ ...base, status: 'done' }))).toThrow(/unknown status/)
+    expect(() => readAnnotationDocument(withMark({ ...base, status: false }))).toThrow(/unknown status/)
+    expect(() => readAnnotationDocument(withMark({ ...base, sentAt: 5 }))).toThrow(/sentAt must be a string/)
   })
 
   it('keeps an anchor that names itself by nothing but its tag', () => {
@@ -483,20 +536,26 @@ describe('a sidecar written beside one figure in a shared workbench', () => {
 })
 
 describe('model-facing summary', () => {
-  it('describes every mark kind with its geometry and note', () => {
+  it('describes every mark kind as a numbered block with its geometry and note', () => {
     expect(describeMark(defined(document_.marks[0]), 0, 'zh'))
-      .toBe('① 箭头 (300,225) → (100,66)（元素标题「102」，id=node102，元素文字「导柱」）：这个标号应指向滑套 34')
-    expect(describeMark(defined(document_.marks[1]), 1, 'zh')).toBe('② 手绘线（3 点）：（未写说明）')
-    expect(describeMark(defined(document_.marks[2]), 2, 'zh')).toBe('③ 椭圆 (10,20)-(30,40)：轮廓多余')
-    expect(describeMark(defined(document_.marks[4]), 4, 'zh')).toBe('⑤ 文字 位于 (200,200)：图号应在正下方')
+      .toBe('① [修改] 箭头 (300,225) → (100,66) → 元素标题「102」\n- 锚定：元素标题「102」 · 元素文字「导柱」 · id=node102\n- 说明：这个标号应指向滑套 34')
+    expect(describeMark(defined(document_.marks[1]), 1, 'zh'))
+      .toBe('② [修改] 手绘线（3 点）\n- 说明：（未写说明）')
+    expect(describeMark(defined(document_.marks[2]), 2, 'zh'))
+      .toBe('③ [修改] 椭圆 (10,20)-(30,40)\n- 说明：轮廓多余')
+    expect(describeMark(defined(document_.marks[4]), 4, 'zh'))
+      .toBe('⑤ [修改] 文字 位于 (200,200)\n- 说明：图号应在正下方')
     expect(describeMarks(document_, 'en')[2]).toContain('ellipse (10,20)-(30,40)')
+    expect(describeMarks(document_, 'en')[2]).toContain('- note: 轮廓多余')
+    expect(describeMarks(document_, 'en')[1]).toContain('- note: (no note)')
   })
 
   it('names the page each mark of a document sits on', () => {
     const marks = describeMarks(paged(), 'zh')
-    expect(marks[0]).toBe('① 第 1 页 矩形 (10,20)-(60,90)：（未写说明）')
-    expect(marks[1]).toBe('② 第 3 页 箭头 (1,2) → (3,4)：第三页')
+    expect(marks[0]).toBe('① [修改] 第 1 页 矩形 (10,20)-(60,90)\n- 说明：（未写说明）')
+    expect(marks[1]).toBe('② [修改] 第 3 页 箭头 (1,2) → (3,4)\n- 说明：第三页')
     expect(describeMarks(paged(), 'en')[1]).toContain('page 3 arrow')
+    expect(describeMarks(paged(), 'en')[0]).toContain('- note: (no note)')
   })
 
   it('names the element a mark on a rendered document points at', () => {
@@ -517,11 +576,37 @@ describe('model-facing summary', () => {
     // The selector is what a reader of the source resolves the mark by, so it
     // travels with every anchor that has one.
     expect(describeMark(mark, 0, 'zh'))
-      .toBe('① 矩形 (10,20)-(60,90)（id=lead，元素文字「第一段」，选择器 #lead）：这段要改')
+      .toBe('① [修改] 矩形 (10,20)-(60,90) → 元素文字「第一段」\n- 锚定：元素文字「第一段」 · id=lead · 选择器 #lead\n- 说明：这段要改')
     expect(describeMark(mark, 0, 'en')).toContain('selector #lead')
+    expect(describeMark(mark, 0, 'en')).toContain('element text "第一段"')
     // An anchor with nothing but a tag still names the element it points at.
     const bare: AnnotationMark = { ...mark, anchor: { tag: 'p', bbox: [0, 0, 1, 1] } }
-    expect(describeMark(bare, 0, 'zh')).toContain('（<p>）')
+    expect(describeMark(bare, 0, 'zh')).toBe('① [修改] 矩形 (10,20)-(60,90) → <p>\n- 锚定：<p>\n- 说明：这段要改')
+  })
+
+  it('splits anchor facts for headings and full locator lines in both languages', () => {
+    const anchor = { tag: 'g', title: '102', text: '导柱', id: 'n1', selector: '#n1', bbox: [0, 0, 1, 1] as const }
+    expect(describeAnchorParts(anchor, 'zh')).toEqual(['元素标题「102」', '元素文字「导柱」', 'id=n1', '选择器 #n1'])
+    expect(describeAnchorParts(anchor, 'en')).toEqual(['element title "102"', 'element text "导柱"', 'id=n1', 'selector #n1'])
+    expect(describeAnchorParts({ tag: 'g', bbox: [0, 0, 1, 1] }, 'zh')).toEqual(['<g>'])
+    expect(anchorHeadline(anchor, 'zh')).toBe('元素标题「102」')
+    expect(anchorDetail(anchor, 'zh')).toBe('元素标题「102」 · 元素文字「导柱」 · id=n1 · 选择器 #n1')
+    expect(anchorHeadline(anchor, 'en')).toBe('element title "102"')
+    const quoted = { tag: 'p', quote: '第一句', rects: [[0, 0, 10, 10]] as const, bbox: [0, 0, 10, 10] as const }
+    expect(describeAnchorParts(quoted, 'zh')).toEqual(['引文「第一句」'])
+    expect(describeAnchorParts(quoted, 'en')).toEqual(['quote "第一句"'])
+    expect(describeIntent('fix', 'zh')).toBe('修改')
+    expect(describeIntent('suggest', 'zh')).toBe('建议')
+    expect(describeIntent('question', 'zh')).toBe('疑问')
+    expect(describeIntent('question', 'en')).toBe('question')
+  })
+
+  it('keeps sent and resolved state on older and newer marks', () => {
+    const withState: AnnotationMark = { id: 'a', kind: 'rect', color: '#000', points: [[0, 0], [1, 1]], no: 4, intent: 'question', status: 'sent' }
+    const resolved: AnnotationMark = { ...withState, id: 'b', status: 'resolved' }
+    expect(describeMarks({ ...document_, marks: [withState, resolved] }, 'zh')).toHaveLength(1)
+    expect(describeMarks({ ...document_, marks: [withState, resolved] }, 'zh')[0]).toContain('④ [疑问]')
+    expect(describeMarkList([withState, resolved], 'en')).toBe('④ [question] rectangle (0,0)-(1,1)\n- note: (no note)')
   })
 
   it('numbers past ten without inventing symbols', () => {
@@ -536,23 +621,30 @@ describe('model-facing summary', () => {
     // the summary has to survive rather than a caller error.
     const one = (kind: MarkKind): AnnotationMark => ({ id: 'b', kind, color: '#000', points: [[1, 1]] })
     const none = (kind: MarkKind): AnnotationMark => ({ id: 'b', kind, color: '#000', points: [] })
-    expect(describeMark(one('arrow'), 0, 'zh')).toBe('① 箭头：（未写说明）')
-    expect(describeMark(one('rect'), 0, 'zh')).toBe('① 矩形：（未写说明）')
-    expect(describeMark(one('ellipse'), 0, 'en')).toBe('① ellipse: (no note)')
-    expect(describeMark(none('arrow'), 0, 'en')).toBe('① arrow: (no note)')
-    expect(describeMark(none('rect'), 0, 'en')).toBe('① rectangle: (no note)')
-    expect(describeMark(none('ellipse'), 0, 'zh')).toBe('① 椭圆：（未写说明）')
-    expect(describeMark(none('text'), 0, 'zh')).toBe('① 文字：（未写说明）')
-    expect(describeMark(none('text'), 0, 'en')).toBe('① text: (no note)')
+    expect(describeMark(one('arrow'), 0, 'zh')).toBe('① [修改] 箭头\n- 说明：（未写说明）')
+    expect(describeMark(one('rect'), 0, 'zh')).toBe('① [修改] 矩形\n- 说明：（未写说明）')
+    expect(describeMark(one('ellipse'), 0, 'en')).toBe('① [fix] ellipse\n- note: (no note)')
+    expect(describeMark(none('arrow'), 0, 'en')).toBe('① [fix] arrow\n- note: (no note)')
+    expect(describeMark(none('rect'), 0, 'en')).toBe('① [fix] rectangle\n- note: (no note)')
+    expect(describeMark(none('ellipse'), 0, 'zh')).toBe('① [修改] 椭圆\n- 说明：（未写说明）')
+    expect(describeMark(none('text'), 0, 'zh')).toBe('① [修改] 文字\n- 说明：（未写说明）')
+    expect(describeMark(none('text'), 0, 'en')).toBe('① [fix] text\n- note: (no note)')
   })
 
-  it('names an anchor by whatever it knows: title, id, text, or just the tag', () => {
+  it('names an anchor by whatever it knows: title, text, id, or just the tag', () => {
     const withAnchor = (anchor: AnnotationMark['anchor']): string =>
       describeMark({ id: 'a', kind: 'rect', color: '#000', points: [[0, 0], [1, 1]], ...(anchor === undefined ? {} : { anchor }) }, 0, 'zh')
-    expect(withAnchor({ tag: 'g', bbox: [0, 0, 1, 1] })).toContain('（<g>）')
-    expect(withAnchor({ tag: 'g', id: 'n1', bbox: [0, 0, 1, 1] })).toContain('（id=n1）')
-    expect(withAnchor({ tag: 'text', text: '导柱', bbox: [0, 0, 1, 1] })).toContain('（元素文字「导柱」）')
-    expect(withAnchor({ tag: 'g', title: '102', bbox: [0, 0, 1, 1] })).toContain('（元素标题「102」）')
-    expect(withAnchor(undefined)).toBe('① 矩形 (0,0)-(1,1)：（未写说明）')
+    expect(withAnchor({ tag: 'g', bbox: [0, 0, 1, 1] })).toBe('① [修改] 矩形 (0,0)-(1,1) → <g>\n- 锚定：<g>\n- 说明：（未写说明）')
+    expect(withAnchor({ tag: 'g', id: 'n1', bbox: [0, 0, 1, 1] })).toContain('- 锚定：id=n1')
+    expect(withAnchor({ tag: 'text', text: '导柱', bbox: [0, 0, 1, 1] })).toContain('- 锚定：元素文字「导柱」')
+    expect(withAnchor({ tag: 'g', title: '102', bbox: [0, 0, 1, 1] })).toContain('- 锚定：元素标题「102」')
+    expect(withAnchor(undefined)).toBe('① [修改] 矩形 (0,0)-(1,1)\n- 说明：（未写说明）')
+  })
+
+  it('joins a mark list for the copy action, and answers empty for no marks', () => {
+    expect(describeMarkList(document_.marks.slice(0, 2), 'zh')).toBe(
+      '① [修改] 箭头 (300,225) → (100,66) → 元素标题「102」\n- 锚定：元素标题「102」 · 元素文字「导柱」 · id=node102\n- 说明：这个标号应指向滑套 34\n\n② [修改] 手绘线（3 点）\n- 说明：（未写说明）',
+    )
+    expect(describeMarkList([], 'en')).toBe('')
   })
 })

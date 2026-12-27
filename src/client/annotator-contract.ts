@@ -73,6 +73,8 @@ export interface AnnotatorBodyProps {
   readonly summary?: string | undefined
   /** Reports every change of the overall note. */
   readonly onSummaryChange?: ((summary: string) => void) | undefined
+  /** Reserves the next document-wide mark number, when an owner spans pages. */
+  readonly nextMarkNo?: (() => number) | undefined
   /** Viewing or annotating, when an owner keeps the choice across its surfaces. */
   readonly mode?: 'view' | 'annotate' | undefined
   /** Reports every change of that choice. */

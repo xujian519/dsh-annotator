@@ -27,6 +27,18 @@ export const ANNOTATION_VERSION_V2 = 2
 /** One mark's shape kind. */
 export type MarkKind = 'arrow' | 'rect' | 'ellipse' | 'pen' | 'text'
 
+/** What the reader wants done about a mark. */
+export type MarkIntent = 'fix' | 'suggest' | 'question'
+
+/** Where a mark sits in the review loop. */
+export type MarkStatus = 'open' | 'sent' | 'resolved'
+
+/** Every intent a stored mark may carry. */
+export const MARK_INTENTS: readonly MarkIntent[] = ['fix', 'suggest', 'question']
+
+/** Every status a stored mark may carry. */
+export const MARK_STATUSES: readonly MarkStatus[] = ['open', 'sent', 'resolved']
+
 /** One point in figure pixel coordinates. */
 export type FigurePoint = readonly [number, number]
 
@@ -52,6 +64,10 @@ export interface MarkAnchor {
   readonly selector?: string
   /** Bounding box of that element in figure pixels: x, y, width, height. */
   readonly bbox: FigureBox
+  /** Quoted text, when the mark anchors a text selection rather than a whole element. */
+  readonly quote?: string
+  /** Bounding boxes of each selected line, in figure pixels, for highlighting a quote. */
+  readonly rects?: readonly FigureBox[]
 }
 
 /** One annotation the user drew. */
@@ -78,6 +94,72 @@ export interface AnnotationMark {
   readonly page?: number
   /** Element the mark points at, when the figure exposes one. */
   readonly anchor?: MarkAnchor
+  /** Stable 1-based number shown on the canvas, tray and message; old marks fall back to their order. */
+  readonly no?: number
+  /** What the reader wants done about this mark; defaults to `fix`. */
+  readonly intent?: MarkIntent
+  /** Where this mark sits in the review loop; defaults to `open`. */
+  readonly status?: MarkStatus
+  /** ISO timestamp of the last time the mark was sent to the session. */
+  readonly sentAt?: string
+}
+
+/**
+ * A mark's intent, with the legacy default applied.
+ * @param mark - the mark.
+ * @returns its intent.
+ */
+export function markIntent(mark: AnnotationMark): MarkIntent {
+  return mark.intent ?? 'fix'
+}
+
+/**
+ * A mark's status, with the legacy default applied.
+ * @param mark - the mark.
+ * @returns its status.
+ */
+export function markStatus(mark: AnnotationMark): MarkStatus {
+  return mark.status ?? 'open'
+}
+
+/**
+ * A mark's stable number, falling back to its position in an older document.
+ * @param mark - the mark.
+ * @param index - zero-based position in the document.
+ * @returns the 1-based number.
+ */
+export function markNumber(mark: AnnotationMark, index: number): number {
+  return mark.no ?? index + 1
+}
+
+/**
+ * The next stable number a newly added mark should take.
+ * @param marks - the marks already in the document, in order.
+ * @returns one past the highest number in use.
+ */
+export function nextMarkNumber(marks: readonly AnnotationMark[]): number {
+  let highest = 0
+  marks.forEach((mark, index) => { highest = Math.max(highest, markNumber(mark, index)) })
+  return highest + 1
+}
+
+/**
+ * Fill in the optional fields an older sidecar may have left out.
+ * @param mark - the stored mark.
+ * @param index - zero-based position in the document.
+ * @returns a mark carrying explicit number, intent and status.
+ */
+export function withMarkDefaults(mark: AnnotationMark, index: number): AnnotationMark {
+  return { ...mark, no: markNumber(mark, index), intent: markIntent(mark), status: markStatus(mark) }
+}
+
+/**
+ * Normalize every mark of a document read from an older sidecar.
+ * @param marks - stored marks in order.
+ * @returns marks carrying explicit optional fields.
+ */
+export function normalizeMarks(marks: readonly AnnotationMark[]): AnnotationMark[] {
+  return marks.map(withMarkDefaults)
 }
 
 /**
@@ -192,37 +274,83 @@ function describeShape(mark: AnnotationMark, locale: SummaryLocale): string {
   }
 }
 
-/** Describe what a mark points at, when the figure exposed an element. */
-function describeAnchor(mark: AnnotationMark, locale: SummaryLocale): string {
-  const anchor = mark.anchor
-  if (anchor === undefined) return ''
+/**
+ * Split what a mark points at into readable anchor facts, most specific first.
+ *
+ * The first fact is what a heading or a card calls the element; joining every
+ * fact is the full locator line the model reads. An anchor that knows nothing
+ * but its tag still names that tag rather than reading as empty.
+ * @param anchor - the element the mark landed on.
+ * @param locale - language of the surrounding message.
+ * @returns one or more facts; never empty.
+ */
+export function describeAnchorParts(anchor: MarkAnchor, locale: SummaryLocale): readonly [string, ...string[]] {
   const zh = locale === 'zh'
   const parts: string[] = []
+  if (anchor.quote !== undefined && anchor.quote !== '') parts.push(zh ? `引文「${anchor.quote}」` : `quote "${anchor.quote}"`)
   if (anchor.title !== undefined && anchor.title !== '') parts.push(zh ? `元素标题「${anchor.title}」` : `element title "${anchor.title}"`)
-  if (anchor.id !== undefined && anchor.id !== '') parts.push(zh ? `id=${anchor.id}` : `id=${anchor.id}`)
   if (anchor.text !== undefined && anchor.text !== '') parts.push(zh ? `元素文字「${anchor.text}」` : `element text "${anchor.text}"`)
+  if (anchor.id !== undefined && anchor.id !== '') parts.push(`id=${anchor.id}`)
   if (anchor.selector !== undefined && anchor.selector !== '') parts.push(zh ? `选择器 ${anchor.selector}` : `selector ${anchor.selector}`)
   if (parts.length === 0) parts.push(`<${anchor.tag}>`)
-  return `（${parts.join('，')}）`
+  return parts as [string, ...string[]]
 }
 
 /**
- * Render one mark as a numbered line the model reads.
+ * The short name a heading or a tray card uses for an anchor.
+ * @param anchor - the element the mark landed on.
+ * @param locale - language of the surrounding message.
+ * @returns the first anchor fact.
+ */
+export function anchorHeadline(anchor: MarkAnchor, locale: SummaryLocale): string {
+  return describeAnchorParts(anchor, locale)[0]
+}
+
+/**
+ * The full locator line for an anchor, with every fact it knows.
+ * @param anchor - the element the mark landed on.
+ * @param locale - language of the surrounding message.
+ * @returns the facts joined for reading.
+ */
+export function anchorDetail(anchor: MarkAnchor, locale: SummaryLocale): string {
+  return describeAnchorParts(anchor, locale).join(' · ')
+}
+
+/**
+ * Name one intent the way the model-facing message spells it.
+ * @param intent - the mark's intent.
+ * @param locale - language of the surrounding message.
+ * @returns the short intent label.
+ */
+export function describeIntent(intent: MarkIntent, locale: SummaryLocale): string {
+  if (locale === 'zh') return intent === 'fix' ? '修改' : intent === 'suggest' ? '建议' : '疑问'
+  return intent
+}
+
+/**
+ * Render one mark as a numbered block the model reads: a heading with its
+ * shape and target, an anchor line when it landed on an element, and the note.
  * @param mark - the mark to describe.
  * @param index - zero-based position in the document, rendered as a circled number.
  * @param locale - language of the surrounding message.
- * @returns one line of the annotation summary.
+ * @returns the mark's lines, without a trailing newline.
  */
 export function describeMark(mark: AnnotationMark, index: number, locale: SummaryLocale): string {
   const zh = locale === 'zh'
-  const marker = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'][index] ?? `${index + 1}.`
+  const number = markNumber(mark, index)
+  const marker = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'][number - 1] ?? `${number}.`
   // A mark that names a page carries it, so one numbered list can span the pages
   // of a document without its coordinates becoming ambiguous.
   const page = mark.page === undefined ? '' : (zh ? `第 ${mark.page} 页 ` : `page ${mark.page} `)
+  const anchor = mark.anchor
+  const target = anchor === undefined ? '' : ` → ${anchorHeadline(anchor, locale)}`
+  const lines = [`${marker} [${describeIntent(markIntent(mark), locale)}] ${page}${describeShape(mark, locale)}${target}`]
+  if (anchor !== undefined) lines.push(zh ? `- 锚定：${anchorDetail(anchor, locale)}` : `- anchor: ${anchorDetail(anchor, locale)}`)
   const note = mark.text !== undefined && mark.text.trim() !== ''
-    ? (zh ? `：${mark.text.trim()}` : `: ${mark.text.trim()}`)
-    : (zh ? '：（未写说明）' : ': (no note)')
-  return `${marker} ${page}${describeShape(mark, locale)}${describeAnchor(mark, locale)}${note}`
+    ? (zh ? `- 说明：${mark.text.trim()}` : `- note: ${mark.text.trim()}`)
+    : (zh ? '- 说明：（未写说明）' : '- note: (no note)')
+  lines.push(note)
+  return lines.join('\n')
 }
 
 /**
@@ -232,5 +360,22 @@ export function describeMark(mark: AnnotationMark, index: number, locale: Summar
  * @returns one line per mark.
  */
 export function describeMarks(document: AnnotationDocument, locale: SummaryLocale): string[] {
-  return document.marks.map((mark, index) => describeMark(mark, index, locale))
+  return document.marks
+    .map((mark, index) => ({ mark, index }))
+    .filter(entry => markStatus(entry.mark) !== 'resolved')
+    .map(entry => describeMark(entry.mark, entry.index, locale))
+}
+
+/**
+ * Render the unresolved marks as the same numbered blocks used in a session message.
+ * @param marks - marks in document order.
+ * @param locale - language of the copied text.
+ * @returns the blocks joined by a blank line.
+ */
+export function describeMarkList(marks: readonly AnnotationMark[], locale: SummaryLocale): string {
+  return marks
+    .map((mark, index) => ({ mark, index }))
+    .filter(entry => markStatus(entry.mark) !== 'resolved')
+    .map(entry => describeMark(entry.mark, entry.index, locale))
+    .join('\n\n')
 }

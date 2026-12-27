@@ -76,6 +76,32 @@ interface FigureFacts {
 /** One page's marks, keyed by 1-based page number. */
 type MarksByPage = ReadonlyMap<number, readonly AnnotationMark[]>
 
+/** A mark's number when it is a positive integer, else undefined. */
+function validMarkNo(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * Give a loaded document one document-wide numbering, intent and status.
+ *
+ * Older sidecars may leave any of the three unset, and a page body sees only its
+ * own page, so the defaults are filled in here where every page is in view.
+ * @param marks - every mark of the document, in page then draw order.
+ * @returns the normalized marks and the next free number.
+ */
+function normalizeDocumentMarks(marks: readonly AnnotationMark[]): { readonly marks: AnnotationMark[]; readonly nextNo: number } {
+  let highest = 0
+  for (const mark of marks) {
+    const no = validMarkNo(mark.no)
+    if (no !== undefined && no > highest) highest = no
+  }
+  const normalized = marks.map((mark) => {
+    const no = validMarkNo(mark.no) ?? (highest += 1)
+    return { ...mark, no, intent: mark.intent ?? 'fix', status: mark.status ?? 'open' }
+  })
+  return { marks: normalized, nextNo: highest + 1 }
+}
+
 /** One rendered page, as the pane and the annotator body use it. */
 interface PageBitmap {
   /** PNG data URL of the page. */
@@ -136,6 +162,17 @@ function markedPages(marks: MarksByPage): MarkedPage[] {
     .map(([page, pageMarks]) => ({ page, marks: pageMarks }))
 }
 
+/**
+ * The pages that carry at least one unresolved mark.
+ * @param marks - every page's marks.
+ * @returns the marked pages, ascending, each with only its unresolved marks.
+ */
+function activePages(marks: MarksByPage): MarkedPage[] {
+  return markedPages(marks)
+    .map(entry => ({ page: entry.page, marks: entry.marks.filter(mark => mark.status !== 'resolved') }))
+    .filter(entry => entry.marks.length > 0)
+}
+
 /** Every mark, in page then draw order, each stamped with the page it is on. */
 function allMarks(marks: MarksByPage): AnnotationMark[] {
   // The page is the document's own knowledge: a surface knows the marks it holds,
@@ -162,6 +199,13 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   const [error, setError] = useState<string | null>(null)
   const [figure, setFigure] = useState<FigureFacts | null>(null)
   const [marks, setMarks] = useState<MarksByPage>(new Map())
+  const [revision, setRevision] = useState(0)
+  const nextNoRef = useRef(1)
+  const nextMarkNo = useCallback((): number => {
+    const value = nextNoRef.current
+    nextNoRef.current = value + 1
+    return value
+  }, [])
   const [summary, setSummary] = useState('')
   /** Viewing or annotating, kept here so paging does not reset it. */
   const [mode, setMode] = useState<'view' | 'annotate'>('view')
@@ -228,7 +272,9 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
         setFigure({ path: loaded.path, mediaType: loaded.mediaType, sha256: loaded.sha256 })
         const saved = loaded.annotation
         if (saved === null) return
-        setMarks(groupByPage(saved.marks))
+        const normalized = normalizeDocumentMarks(saved.marks)
+        nextNoRef.current = normalized.nextNo
+        setMarks(groupByPage(normalized.marks))
         setSummary(saved.summary ?? '')
         // A document that already carries marks opens ready to edit them.
         if (saved.marks.length > 0) setMode('annotate')
@@ -338,13 +384,23 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
       return
     }
     if (input.marks.length === 0 || pdf === null || bytes === undefined) return
+    const pages = activePages(marks)
+    if (deliver && pages.length === 0) return
     setBusy(deliver ? 'sending' : 'saving')
     setStatus({ tone: 'info', text: copy(deliver ? 'sending' : 'saving') })
     try {
-      const pages = markedPages(marks)
       const annotatedPdf = await annotatePdf(bytes, await annotateInputs(pdf, pages))
-      const saved = await seats.save(address, input, annotatedPdf)
-      setCreatedAt(input.createdAt ?? new Date().toISOString())
+      const sentAt = new Date().toISOString()
+      const outgoing = deliver
+        ? {
+            ...input,
+            marks: input.marks.map(mark => (mark.status === 'resolved'
+              ? mark
+              : { ...mark, status: 'sent' as const, sentAt })),
+          }
+        : input
+      const saved = await seats.save(address, outgoing, annotatedPdf)
+      setCreatedAt(outgoing.createdAt ?? new Date().toISOString())
       setStale(false)
       if (!deliver) {
         // The annotated document is the artifact the user asked for; the marks file
@@ -352,7 +408,9 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
         setStatus({ tone: 'ok', text: `${copy('saved')}${saved.reviewPath ?? saved.annotationPath}` })
         return
       }
-      const warnings = await seats.send(input, saved, await reviewPages(pdf, pages), annotatedPdf)
+      const warnings = await seats.send(outgoing, saved, await reviewPages(pdf, pages), annotatedPdf)
+      setMarks(groupByPage(outgoing.marks))
+      setRevision(current => current + 1)
       const text = `${copy('sent')}${saved.annotationPath}${warnings.length === 0 ? '' : ` ${warnings.join(' ')}`}`
       setStatus({ tone: warnings.length === 0 ? 'ok' : 'info', text })
     } catch (cause) {
@@ -364,7 +422,7 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
 
   // --- render ---------------------------------------------------------------
 
-  const total = allMarks(marks).length
+  const total = allMarks(marks).filter(mark => mark.status !== 'resolved').length
   return (
     <div className="da-pdf" ref={attachHost}>
       <div className="da-toolbar">
@@ -398,7 +456,7 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
         <AnnotatorBody
           // Each page is its own surface with its own undo history, so switching
           // pages mounts a fresh body seeded from that page's marks.
-          key={shown.page}
+          key={`${shown.page}-${revision}`}
           resourceAddress={props.resourceAddress}
           scrollportRef={props.scrollportRef}
           t={t}
@@ -406,6 +464,7 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
           page={shown.bitmap}
           draft={{ marks: marks.get(shown.page) ?? [] }}
           onDraftChange={reportDraft}
+          nextMarkNo={nextMarkNo}
           summary={summary}
           onSummaryChange={setSummary}
           mode={mode}
