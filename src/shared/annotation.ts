@@ -45,8 +45,19 @@ export type FigurePoint = readonly [number, number]
 /** A rectangle in figure pixels: x, y, width, height. */
 export type FigureBox = readonly [number, number, number, number]
 
+/** What kind of surface fact an anchor names. */
+export type AnchorKind = 'element' | 'text'
+
+/** Every anchor kind a stored anchor may declare. */
+export const ANCHOR_KINDS: readonly AnchorKind[] = ['element', 'text']
+
 /** What the mark landed on, when the surface exposes its own elements. */
 export interface MarkAnchor {
+  /**
+   * What the anchor names: an element of a figure/document, or text from a
+   * rendered PDF text layer. Omitted by older anchors, which always named elements.
+   */
+  readonly kind?: AnchorKind
   /** Element name of the innermost element under the mark's tip. */
   readonly tag: string
   /** That element's `id`, when it declares one. */
@@ -162,6 +173,18 @@ export function normalizeMarks(marks: readonly AnnotationMark[]): AnnotationMark
   return marks.map(withMarkDefaults)
 }
 
+/** Facts of the rendering an Office document was annotated on. */
+export interface RenderedFigureFacts {
+  /** Which converter produced the PDF the marks were drawn on. */
+  readonly via: 'officeKit'
+  /** Converter generation; a change means the rendering may differ. */
+  readonly generation: string
+  /** SHA-256 of the converted PDF bytes the annotations were drawn on. */
+  readonly sha256: string
+  /** Font families the converter could not load. */
+  readonly missingFonts: readonly string[]
+}
+
 /**
  * Geometry of the annotated figure.
  *
@@ -186,6 +209,8 @@ export interface AnnotatedFigure {
   readonly sha256: string
   /** Pages in the paged document these marks belong to. */
   readonly pageCount?: number
+  /** Converter facts when the annotated document is an Office file rendered to PDF. */
+  readonly rendered?: RenderedFigureFacts
 }
 
 /**

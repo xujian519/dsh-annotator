@@ -3,7 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import { AnnotatorBody } from '../src/client/AnnotatorBody'
 import { LazyPdfBody } from '../src/client/LazyPdfBody'
-import { BODY_ID, HTML_BODY_ID, PDF_BODY_ID, apply, inject, name } from '../src/client/index'
+import { OfficeAnnotatorBody } from '../src/client/OfficeBody'
+import { BODY_ID, HTML_BODY_ID, OFFICE_BODY_ID, PDF_BODY_ID, apply, inject, name } from '../src/client/index'
 import { NAMESPACE, en, zh } from '../src/client/locales'
 import { missingService } from '../src/missing-service'
 import { defined } from './dom'
@@ -31,6 +32,8 @@ function stubContext(options: {
   readonly localeId?: string | undefined
   readonly sessions?: unknown
   readonly fileUpload?: unknown
+  readonly officeKit?: unknown
+  readonly remote?: unknown
 } = {}): {
   readonly ctx: Context
   readonly definitions: StubDefinition[]
@@ -38,6 +41,7 @@ function stubContext(options: {
   readonly dictionaries: Record<string, unknown>[]
   readonly injectedKeys: string[]
   readonly disposed: string[]
+  readonly injectCalls: { readonly deps: readonly string[]; readonly callback: (scope: { readonly get: (key: string) => unknown }) => void }[]
 } {
   const omitted = new Set(options.omit ?? [])
   const definitions: StubDefinition[] = []
@@ -45,6 +49,7 @@ function stubContext(options: {
   const dictionaries: Record<string, unknown>[] = []
   const injectedKeys: string[] = []
   const disposed: string[] = []
+  const injectCalls: { readonly deps: readonly string[]; readonly callback: (scope: { readonly get: (key: string) => unknown }) => void }[] = []
   const services: Record<string, unknown> = {
     locale: {
       register: (namespace: string, dicts: Record<string, unknown>) => {
@@ -72,12 +77,18 @@ function stubContext(options: {
     },
     sessions: options.sessions,
     fileUpload: options.fileUpload,
+    'remote:officeKit': options.officeKit,
+    remote: options.remote,
   }
   const ctx = {
     get: (key: string) => (omitted.has(key) ? undefined : services[key]),
     effect: (factory: () => (() => void) | undefined) => factory() ?? (() => {}),
+    inject: (deps: readonly string[], callback: (scope: { readonly get: (key: string) => unknown }) => void) => {
+      injectCalls.push({ deps, callback })
+      return () => {}
+    },
   } as unknown as Context
-  return { ctx, definitions, slots, dictionaries, injectedKeys, disposed }
+  return { ctx, definitions, slots, dictionaries, injectedKeys, disposed, injectCalls }
 }
 
 describe('browser entry', () => {
@@ -90,7 +101,7 @@ describe('browser entry', () => {
     const stub = stubContext()
     apply(stub.ctx)
     expect(stub.dictionaries).toEqual([{ namespace: NAMESPACE, zh, en }])
-    expect(stub.definitions).toHaveLength(3)
+    expect(stub.definitions).toHaveLength(4)
     expect(stub.definitions[0]).toMatchObject({
       id: BODY_ID,
       priority: 'extension',
@@ -120,9 +131,17 @@ describe('browser entry', () => {
       loading: 'bytes-complete',
       wrap: false,
     })
+    expect(stub.definitions[3]).toMatchObject({
+      id: OFFICE_BODY_ID,
+      extensions: ['doc', 'docx', 'ppt', 'pptx'],
+      binaryExtensions: ['doc', 'docx', 'ppt', 'pptx'],
+      priority: 'extension',
+      loading: 'renderer',
+      wrap: false,
+    })
     expect(stub.injectedKeys).toEqual([
       'sidebar.right.tab.document', 'sidebar.right.tab.document',
-      'sidebar.right.tab.document',
+      'sidebar.right.tab.document', 'sidebar.right.tab.document',
     ])
     expect(stub.slots[0]?.options).toMatchObject({
       name: 'sidebar.right.tab.document',
@@ -142,6 +161,12 @@ describe('browser entry', () => {
       locale: NAMESPACE,
     })
     expect(stub.slots[2]?.component).toBe(AnnotatorBody)
+    expect(stub.slots[3]?.options).toMatchObject({
+      name: 'sidebar.right.tab.document',
+      key: OFFICE_BODY_ID,
+      locale: NAMESPACE,
+    })
+    expect(stub.slots[3]?.component).toBe(OfficeAnnotatorBody)
   })
 
   it('does not claim Markdown documents, leaving the shell preview in charge', () => {
@@ -159,6 +184,7 @@ describe('browser entry', () => {
     expect(stub.definitions[0]?.title()).toBe(`${NAMESPACE}.title`)
     expect(stub.definitions[1]?.title()).toBe(`${NAMESPACE}.pdfTitle`)
     expect(stub.definitions[2]?.title()).toBe(`${NAMESPACE}.htmlTitle`)
+    expect(stub.definitions[3]?.title()).toBe(`${NAMESPACE}.officeTitle`)
   })
 
   it('injects the session face, the session id, and the active locale id', () => {
@@ -179,6 +205,43 @@ describe('browser entry', () => {
     // One surface, one marks file: the body reads, writes and delivers it itself,
     // so it needs neither the upload service nor a page owner's seat.
     expect(factory('s1')).toEqual({ sessions, sessionId: 's1', localeId: 'zh' })
+  })
+
+  it('hands the Office body its conversion seat and paged-annotator seats', async () => {
+    const render = vi.fn(async () => ({
+      ok: true as const,
+      value: { data: new Uint8Array([1, 2]), version: 'v1', missingFonts: [], generation: 'g1' },
+    }))
+    const stub = stubContext({ localeId: 'en-US', officeKit: { render } })
+    apply(stub.ctx)
+    expect(stub.injectCalls).toHaveLength(1)
+    expect(stub.injectCalls[0]?.deps).toEqual(['remote', 'remote:officeKit'])
+    const factory = stub.slots[3]?.options['inject'] as (id: unknown) => {
+      AnnotatorBody: unknown
+      seat: Record<string, unknown>
+      sessionId: string
+      localeId: string
+      renderOffice: (sessionId: string, path: string, signal?: AbortSignal) => Promise<unknown>
+    }
+    const injected = factory('s9')
+    expect(injected.AnnotatorBody).toBe(AnnotatorBody)
+    expect(Object.keys(injected.seat).sort()).toEqual(['load', 'save', 'send'])
+    expect(injected.sessionId).toBe('s9')
+    expect(injected.localeId).toBe('en-US')
+    const result = await injected.renderOffice('s9', '/w/a.docx')
+    expect(render).toHaveBeenCalledWith('s9', '/w/a.docx', 'foreground', undefined)
+    expect(result).toMatchObject({ ok: true, value: { version: 'v1' } })
+  })
+
+  it('falls back to Chinese for the Office body when the locale service reports no locale or a non-English one', () => {
+    const noLocale = stubContext()
+    apply(noLocale.ctx)
+    const noLocaleFactory = noLocale.slots[3]?.options['inject'] as (id: unknown) => { localeId: string }
+    expect(noLocaleFactory('s1').localeId).toBe('zh')
+    const chinese = stubContext({ localeId: 'zh-CN' })
+    apply(chinese.ctx)
+    const chineseFactory = chinese.slots[3]?.options['inject'] as (id: unknown) => { localeId: string }
+    expect(chineseFactory('s1').localeId).toBe('zh-CN')
   })
 
   it('hands the PDF chunk the seats it cannot import from this bundle', () => {

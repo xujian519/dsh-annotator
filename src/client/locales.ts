@@ -95,6 +95,13 @@ export const zh = {
   resolveAction: '标记为已解决',
   unresolveAction: '取消已解决',
   resendCount: '重新发送 {count} 条',
+  officeTitle: 'Office 文档标注',
+  officeLoading: '正在将 Office 文档转换为 PDF…',
+  officeUnavailable: 'Office 转换服务不可用；可在右上角查看器下拉中切回内置预览，或稍后重试。',
+  officeFailed: 'Office 文档转换失败：',
+  officeRetry: '重试',
+  officeMissingFonts: '转换时缺少字体：{fonts}；断行可能与原文档不一致，请以源文件为准。',
+  officeRenderedStale: '该文档的转换渲染已变化，旧标注坐标可能失准；请核对后再发送。',
 } as const
 
 /** English copy. */
@@ -184,6 +191,13 @@ export const en: Record<keyof typeof zh, string> = {
   resolveAction: 'Mark resolved',
   unresolveAction: 'Reopen',
   resendCount: 'Resend {count}',
+  officeTitle: 'Office annotations',
+  officeLoading: 'Converting the Office document to PDF…',
+  officeUnavailable: 'Office conversion is unavailable; switch back to the built-in preview from the viewer menu, or retry later.',
+  officeFailed: 'Converting the Office document failed: ',
+  officeRetry: 'Retry',
+  officeMissingFonts: 'Fonts missing during conversion: {fonts}; line breaks may differ from the source document.',
+  officeRenderedStale: 'The converted rendering changed since this document was annotated; old marks may be misplaced. Check them before sending.',
 }
 
 /** Locale namespace this dictionary registers under. */

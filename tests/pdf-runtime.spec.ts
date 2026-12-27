@@ -42,11 +42,25 @@ interface PageSize {
   readonly height: number
 }
 
-/** A page proxy answering the two viewport calls the runtime makes. */
-function pageProxy(size: PageSize = { width: 595, height: 842 }, faults: { readonly renderFails?: boolean } = {}): Record<string, unknown> {
+/** One fake text content answer. */
+interface FakeTextContent {
+  readonly items: readonly unknown[]
+  readonly styles: Readonly<Record<string, { readonly ascent?: number; readonly descent?: number }>>
+}
+
+/** A page proxy answering the viewport, render and text calls the runtime makes. */
+function pageProxy(
+  size: PageSize = { width: 595, height: 842 },
+  faults: { readonly renderFails?: boolean; readonly textFails?: boolean } = {},
+  textContent: FakeTextContent = { items: [], styles: {} },
+): Record<string, unknown> {
   const proxy: Record<string, unknown> = {
     getViewport: ({ scale }: { readonly scale: number }) => ({ width: size.width * scale, height: size.height * scale, transform: [1, 0, 0, -1, 0, size.height * scale] }),
     render: () => ({ promise: faults.renderFails === true ? Promise.reject(new Error('render refused')) : Promise.resolve() }),
+    getTextContent: async () => {
+      if (faults.textFails === true) throw new Error('text refused')
+      return textContent
+    },
     cleanup: vi.fn(),
   }
   recorded.pages.push(proxy)
@@ -162,6 +176,35 @@ describe('opening documents', () => {
     // 595x842 at scale 100 would be 50 million pixels; the cap is 16.7 million.
     expect((await opened.render(1, 100)).pixelWidth).toBe(3443)
     expect((await opened.render(1, 0)).pixelWidth).toBe(30)
+  })
+
+  it('reads one page text layer as page-unit spans, ignoring marked-content entries', async () => {
+    const proxy = pageProxy({ width: 595, height: 842 }, {}, {
+      items: [
+        { type: 'beginMarkedContent', id: 'm1' },
+        { str: 'Patent page', transform: [20, 0, 0, 20, 72, 752], width: 120, height: 20, fontName: 'F1' },
+        { str: '  ', transform: [20, 0, 0, 20, 72, 700], width: 10, height: 20, fontName: 'F1' },
+      ],
+      styles: { F1: { ascent: 0.75, descent: -0.25 } },
+    })
+    recorded.task = loadingTask(pdfDocument([proxy]))
+    const opened = await openPdf(new Uint8Array([9]))
+    const spans = await opened.text(1)
+    expect(spans).toHaveLength(1)
+    expect(spans[0]?.text).toBe('Patent page')
+    expect(spans[0]?.rect[0]).toBeCloseTo(72, 5)
+    expect(spans[0]?.rect[1]).toBeCloseTo(75, 5)
+    expect(spans[0]?.rect[2]).toBeCloseTo(120, 5)
+    expect(spans[0]?.rect[3]).toBeCloseTo(20, 5)
+    expect(proxy['cleanup']).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates a text extraction failure and still releases the page', async () => {
+    const proxy = pageProxy({ width: 10, height: 10 }, { textFails: true })
+    recorded.task = loadingTask(pdfDocument([proxy]))
+    const opened = await openPdf(new Uint8Array([9]))
+    await expect(opened.text(1)).rejects.toThrow('text refused')
+    expect(proxy['cleanup']).toHaveBeenCalledTimes(1)
   })
 
   it('refuses to render without a 2D context', async () => {

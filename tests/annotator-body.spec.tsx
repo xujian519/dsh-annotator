@@ -1588,6 +1588,30 @@ describe('P2 closed loop: picking, quoting, intent and status', () => {
     expect(document.querySelectorAll('.da-mark')).toHaveLength(1)
   })
 
+  it('anchors a drawn page mark through pageAnchor while keeping its drawn-shape label', async () => {
+    const anchor: MarkAnchor = { kind: 'text', tag: 'text', bbox: [10, 10, 40, 20], quote: '滑套 34', rects: [[10, 10, 40, 20]] }
+    const pageAnchor = vi.fn(() => anchor)
+    mounted = await mountBody({
+      page: { dataUrl: 'data:image/png;base64,cG', width: 600, height: 800 },
+      resourceAddress: 'dsh-resource://file/session/s1/report.pdf',
+      mode: 'annotate',
+      pageAnchor,
+    })
+    await click(button(document.body, zh.toolRect))
+    const overlay = defined(document.querySelector('svg.da-overlay')) as SVGSVGElement
+    stubRect(overlay, { left: 0, top: 0, width: 600, height: 800 })
+    for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 120, 100], ['pointerup', 120, 100]] as const) {
+      await act(async () => {
+        overlay.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }))
+      })
+    }
+    expect(pageAnchor).toHaveBeenCalledTimes(1)
+    expect(defined(document.querySelector('.da-composer-kind')).textContent).toBe(zh.kindRect)
+    expect(defined(document.querySelector('.da-composer-anchor')).textContent).toContain('引文「滑套 34」')
+    expect(defined(document.querySelector('.da-mark-sum')).textContent).toContain(zh.kindRect)
+    expect(defined(document.querySelector('.da-mark-sum')).textContent).toContain('引文「滑套 34」')
+  })
+
   it('drops a picker or quote tool when the body switches to a surface that has none', async () => {
     stubFetch()
     const html = '<!doctype html><html><body><p>第一段</p></body></html>'

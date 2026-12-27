@@ -2,7 +2,7 @@
 
 Status: proposed
 
-> 进展：**P1（界面层，不改侧车契约）已实施**，见 [2026-12-27-annotation-ux-p1.md](../implemented/2026-12-27-annotation-ux-p1.md)；**P2（点选/引文、加性字段与发送-解决闭环）已实施**，见 [2026-12-27-annotation-ux-p2.md](../implemented/2026-12-27-annotation-ux-p2.md)。P3 仍待单独拍板。
+> 进展：**P1（界面层，不改侧车契约）已实施**，见 [2026-12-27-annotation-ux-p1.md](../implemented/2026-12-27-annotation-ux-p1.md)；**P2（点选/引文、加性字段与发送-解决闭环）已实施**，见 [2026-12-27-annotation-ux-p2.md](../implemented/2026-12-27-annotation-ux-p2.md)；**P3 的 PDF 文本层锚定已实施**，见 [2026-12-27-pdf-text-layer-anchor.md](../implemented/2026-12-27-pdf-text-layer-anchor.md)，**Office 接入（doc/docx/ppt/pptx）已实施**，见 [2026-12-27-office-annotation.md](../implemented/2026-12-27-office-annotation.md)。P3 的元素诊断信息与 Markdown 接入仍待单独拍板。
 
 原型：[`docs/prototypes/2026-12-27-annotation-redesign.html`](../../prototypes/2026-12-27-annotation-redesign.html)（单文件、离线可开，带「附图 SVG / PDF / HTML 报告」三个可交互演示面；顶部可切「300 窄 / 648 默认 / 960 宽 / 全屏」或拖动右栏左缘调宽，按 DSH 真实右栏宽度分档显示；`docs/` 不在构建与覆盖率门禁内）
 
@@ -115,7 +115,7 @@ HTML 的元素 / 引文条目直接给选择器与引文；PDF 条目带 `第 N 
 |---|---|---|
 | P1 界面层 | 宿主 chrome 下的图标工具栏（四档宽度 + rail）、编号徽标、内联说明气泡、托盘、toast、快捷键、结构化消息文案（仅用现有字段） | 在 300 / 459 / 460 / 559 / 560 / 648 / 820 / 960 / 全屏逐档走查无溢出；真浏览器跑通「打开 → 画/点 → 写说明 → 发送 → 会话出现新格式消息 + 附件」；现有侧车读写与测试不回归；`pnpm run check` 全绿 |
 | P2 锚点与闭环 | HTML/SVG 点选元素、HTML 选文字、intent/status/no/sentAt 加性字段、卡片解决/重发、合成图编号、store 校验更新 | 真机脚手架验证 HTML 沙箱内点选与选文字（见风险）；侧车用独立读取方校验新字段与旧文档兼容；负控制：错字段被 `readAnnotationDocument` 拒绝 |
-| P3 候选（各自单独拍板） | Markdown / Office 接入（已有提案 [`2026-09-28-office-and-text-annotation.md`](./2026-09-28-office-and-text-annotation.md)）、PDF 文本层锚定、元素选择器诊断信息（类/样式/层级） | 各自出 note；默认不带诊断信息，保持消息简洁 |
+| P3 候选（各自单独拍板） | Markdown / Office 接入（已有提案 [`2026-09-28-office-and-text-annotation.md`](./2026-09-28-office-and-text-annotation.md)）、PDF 文本层锚定、元素选择器诊断信息（类/样式/层级） | 已实施：PDF 文本层锚定 + Office（doc/docx/ppt/pptx，见两条 implemented note）；仍待拍板：Markdown 接入、元素诊断信息（默认不带，保持消息简洁） |
 
 按 §9：单元测试走真入口（真 jsdom、真 HTTP、真实指针/键盘事件）；新增分支纳入 per-file 100% 覆盖率；HTML 交互在真浏览器脚手架复验；合成图用独立渲染器看编号是否落在图内且不挡关键内容。
 

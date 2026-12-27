@@ -784,7 +784,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
 
   /** Name a mark by what it was made from: a picked element and a quote read differently from a drawn box. */
   const markKindLabel = (mark: AnnotationMark): string => {
-    if (mark.kind === 'rect' && mark.anchor !== undefined) {
+    if (mark.kind === 'rect' && mark.anchor !== undefined && mark.anchor.kind !== 'text') {
       return mark.anchor.quote === undefined ? t('kindElement') : t('kindQuote')
     }
     return t(KIND_LABELS[mark.kind])
@@ -1190,6 +1190,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
                     selectedId={selectedId}
                     hoveredId={hoveredId}
                     pickHover={pickHover}
+                    anchorForMark={props.pageAnchor}
                     onSelect={setSelectedId}
                     onAdd={addMark}
                     onRemove={removeMark}

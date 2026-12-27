@@ -11,7 +11,7 @@
  * reaches the chunk's runtime.
  * @module dsh-annotator/client/document-seat
  */
-import { ANNOTATION_VERSION, type AnnotationDocument, type AnnotationMark, type SummaryLocale } from '../shared/annotation'
+import { ANNOTATION_VERSION, type AnnotationDocument, type AnnotationMark, type RenderedFigureFacts, type SummaryLocale } from '../shared/annotation'
 import { composeReviewSvg, rasterizePng, reviewScale } from './export'
 import { loadAnnotation, saveAnnotation } from './host-api'
 import { deliverAnnotation, type DeliveredPageImage, type FileUploadLike, type SessionsLike } from './session'
@@ -28,6 +28,8 @@ export interface PagedFigureFacts {
   readonly sha256: string
   /** Pages in the document. */
   readonly pageCount: number
+  /** Converter facts when an Office source was rendered to PDF. */
+  readonly rendered?: RenderedFigureFacts | undefined
 }
 
 /** A whole document's edits, as the body that owns its pages reports them. */
@@ -120,6 +122,7 @@ export function buildPagedDocument(input: PagedAnnotationInput): AnnotationDocum
       mediaType: input.figure.mediaType,
       sha256: input.figure.sha256,
       pageCount: input.figure.pageCount,
+      ...(input.figure.rendered === undefined ? {} : { rendered: input.figure.rendered }),
     },
     createdAt: input.createdAt ?? now,
     updatedAt: now,

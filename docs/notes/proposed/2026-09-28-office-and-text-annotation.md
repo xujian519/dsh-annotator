@@ -2,7 +2,7 @@
 
 Status: proposed
 
-> 后续：[2026-09-28-markdown-edit-and-diff.md](./2026-09-28-markdown-edit-and-diff.md) 取代了本条里 **md 按行标注**那半（md 改走"编辑 + 差异"路线）；**Office 部分仍然有效**。
+> 后续：[2026-09-28-markdown-edit-and-diff.md](./2026-09-28-markdown-edit-and-diff.md) 取代了本条里 **md 按行标注**那半（md 改走"编辑 + 差异"路线）；随后该 Markdown 编辑/差异功能又已移除（见 `docs/notes/implemented/2026-12-15-remove-markdown-editing.md`）。**Office 部分已按当前 DSH 的 `remote:officeKit` 接口落地（doc/docx/ppt/pptx，不含 xls/xlsx）**，见 [2026-12-27-office-annotation.md](../implemented/2026-12-27-office-annotation.md) 与同批的 [PDF 文本层锚定](./2026-12-27-pdf-text-layer-anchor.md)。
 
 ## Problem
 

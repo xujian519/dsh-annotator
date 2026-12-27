@@ -191,6 +191,40 @@ describe('a document that has pages', () => {
     expect(loaded.annotation?.marks).toEqual([{ id: 'p2', kind: 'rect', color: '#1971c2', points: [[1, 2], [3, 4]], page: 2 }])
   })
 
+  it('stores an Office document\'s sidecar and rendered facts beside its converted annotated copy', async () => {
+    const officePath = join(directory, 'plan.docx')
+    await writeFile(officePath, 'PK')
+    const officeAddress = `dsh-resource://file/session/s1//${officePath}`
+    const rendered = { via: 'officeKit' as const, generation: 'g1', sha256: 'c'.repeat(64), missingFonts: ['宋体'] }
+    const office: AnnotationDocument = {
+      ...pageDocument,
+      figure: {
+        address: officeAddress,
+        path: officePath,
+        mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        sha256: 'c'.repeat(64),
+        pageCount: 1,
+        rendered,
+      },
+      marks: [{ id: 'm1', kind: 'rect', color: '#1971c2', points: [[1, 2], [3, 4]], page: 1, anchor: { kind: 'text', tag: 'text', bbox: [1, 2, 2, 2], quote: 'valve' } }],
+    }
+    const save = await fetch(`${origin}/dsh-annotator/annotation`, {
+      method: 'POST',
+      headers: { ...guard, 'content-type': 'application/json' },
+      body: JSON.stringify({ address: officeAddress, annotation: office, annotatedPdf: Buffer.from('%PDF-1.7 annotated').toString('base64') }),
+    })
+    expect(save.status).toBe(200)
+    expect(await save.json()).toMatchObject({
+      annotationPath: join(directory, 'plan.docx.annot.json'),
+      reviewPath: join(directory, 'plan.docx.annotated.pdf'),
+    })
+    const read = await fetch(`${origin}/dsh-annotator/annotation?address=${encodeURIComponent(officeAddress)}`, { headers: guard })
+    const loaded = await read.json() as { figure: { mediaType: string }; annotation: AnnotationDocument | null }
+    expect(loaded.figure.mediaType).toContain('wordprocessingml')
+    expect(loaded.annotation?.figure.rendered).toEqual(rendered)
+    expect(loaded.annotation?.marks[0]?.anchor).toMatchObject({ kind: 'text', quote: 'valve' })
+  })
+
   it('refuses a mark on a page the document does not have', async () => {
     const beyond = await fetch(`${origin}/dsh-annotator/annotation`, {
       method: 'POST',

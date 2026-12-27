@@ -107,7 +107,9 @@ export async function saveAnnotation(
   document: AnnotationDocument,
   review?: Blob | Uint8Array,
 ): Promise<SavedAnnotation> {
-  const paged = document.figure.mediaType === 'application/pdf'
+  // Paged documents (PDF and Office rendered to PDF) travel as the annotated
+  // PDF; the Host derives the same split from the figure's own suffix.
+  const paged = document.figure.pageCount !== undefined
   const response = await fetch(`${ROUTE_PREFIX}/annotation`, {
     method: 'POST',
     headers: { [GUARD_HEADER]: '1', 'content-type': 'application/json' },

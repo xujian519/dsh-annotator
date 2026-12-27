@@ -11,11 +11,12 @@
  * @module dsh-annotator/client/pdf/PdfBody
  */
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import type { AnnotationMark } from '../../shared/annotation'
+import type { AnnotationMark, RenderedFigureFacts } from '../../shared/annotation'
 import type { AnnotatorBodyProps, BodyContent, SurfaceDraft, Translate } from '../annotator-contract'
 import type { DocumentSeat, PageImage, PagedAnnotationInput } from '../document-seat'
 import { annotatePdf, type PageAnnotateInput } from './annotate'
 import { openPdf, type PdfDocument } from './runtime'
+import { textAnchorForMark, type PdfTextSpan } from './text-layer'
 
 /**
  * What the chunk needs from the main bundle.
@@ -39,6 +40,10 @@ export type PdfBodyProps = PdfBodyInjected & {
   readonly resourceAddress?: string | undefined
   /** Owner callback that registers the body's scrollport. */
   readonly scrollportRef?: ((element: HTMLElement | null) => void) | undefined
+  /** Converter facts of an Office source rendered to PDF, when this body shows one. */
+  readonly rendered?: RenderedFigureFacts | undefined
+  /** Fonts the Office converter could not load; shown as a warning when non-empty. */
+  readonly missingFonts?: readonly string[] | undefined
   /** Copy, already resolved against the shell's locale or the fallback dictionary. */
   readonly t: Translate
 }
@@ -126,6 +131,8 @@ interface ShownPage {
   readonly page: number
   /** The raster itself. */
   readonly bitmap: PageBitmap
+  /** Text-layer spans of this page, for anchoring marks to quoted text. */
+  readonly text: readonly PdfTextSpan[]
 }
 
 /**
@@ -211,6 +218,7 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   const [mode, setMode] = useState<'view' | 'annotate'>('view')
   const [createdAt, setCreatedAt] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
+  const [renderStale, setRenderStale] = useState(false)
   const [busy, setBusy] = useState<'saving' | 'sending' | null>(null)
   const [status, setStatus] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null)
   const pageCount = pdf === null ? 0 : pdf.pageCount
@@ -230,6 +238,8 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   seatRef.current = seat
   const translateRef = useRef(t)
   translateRef.current = t
+  const renderedRef = useRef(props.rendered)
+  renderedRef.current = props.rendered
 
   // --- the document ---------------------------------------------------------
 
@@ -280,6 +290,12 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
         if (saved.marks.length > 0) setMode('annotate')
         setCreatedAt(saved.createdAt)
         setStale(saved.figure.sha256 !== loaded.sha256)
+        const previous = saved.figure.rendered
+        const current = renderedRef.current
+        if (previous !== undefined && current !== undefined
+          && (previous.generation !== current.generation || previous.sha256 !== current.sha256)) {
+          setRenderStale(true)
+        }
       } catch (cause) {
         if (controller.signal.aborted) return
         setStatus({ tone: 'error', text: `${translateRef.current('readError')}${cause instanceof Error ? cause.message : String(cause)}` })
@@ -312,12 +328,15 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
     let live = true
     void (async () => {
       try {
-        const rendered = await renderPage(pdf, requested, renderWidth)
+        const [rendered, text] = await Promise.all([
+          renderPage(pdf, requested, renderWidth),
+          pdf.text(requested).catch(() => [] as readonly PdfTextSpan[]),
+        ])
         if (!live) return
         // The new raster replaces the one on screen once it exists, whether what
         // changed was the width step or the page: emptying the pane first is the
         // flash a drag and a page turn used to be.
-        setShown({ page: requested, bitmap: rendered })
+        setShown({ page: requested, bitmap: rendered, text })
       } catch (cause) {
         if (live) setError(cause instanceof Error ? cause.message : String(cause))
       }
@@ -366,12 +385,17 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   const collect = useCallback((): PagedAnnotationInput | null => {
     if (figure === null || pageCount < 1) return null
     return {
-      figure: { address, ...figure, pageCount },
+      figure: {
+        address,
+        ...figure,
+        pageCount,
+        ...(props.rendered === undefined ? {} : { rendered: props.rendered }),
+      },
       marks: allMarks(marks),
       summary,
       createdAt,
     }
-  }, [address, createdAt, figure, marks, pageCount, summary])
+  }, [address, createdAt, figure, marks, pageCount, props.rendered, summary])
 
   const run = useCallback(async (deliver: boolean): Promise<void> => {
     const seats = seatRef.current
@@ -423,6 +447,7 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   // --- render ---------------------------------------------------------------
 
   const total = allMarks(marks).filter(mark => mark.status !== 'resolved').length
+  const missingFonts = props.missingFonts ?? []
   return (
     <div className="da-pdf" ref={attachHost}>
       <div className="da-toolbar">
@@ -444,6 +469,10 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
           onClick={() => { void run(true) }}>{t('saveAndSend')}</button>
       </div>
       {stale ? <div className="da-status" data-tone="error">{t('stale')}</div> : null}
+      {renderStale ? <div className="da-status" data-tone="error">{t('officeRenderedStale')}</div> : null}
+      {missingFonts.length === 0
+        ? null
+        : <div className="da-status">{t('officeMissingFonts', { fonts: missingFonts.join('、') })}</div>}
       {status === null ? null : <div className="da-status" data-tone={status.tone === 'info' ? undefined : status.tone}>{status.text}</div>}
       {error !== null ? (
         <p className="da-hint" role="alert">{`${t('pdfOpenFailed')}${error}`}</p>
@@ -465,6 +494,7 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
           draft={{ marks: marks.get(shown.page) ?? [] }}
           onDraftChange={reportDraft}
           nextMarkNo={nextMarkNo}
+          pageAnchor={(mark) => textAnchorForMark(mark, shown.text)}
           summary={summary}
           onSummaryChange={setSummary}
           mode={mode}

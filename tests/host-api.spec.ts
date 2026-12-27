@@ -134,6 +134,23 @@ describe('writing an annotation', () => {
     expect(body['reviewImage']).toBeUndefined()
   })
 
+  it('sends an Office document rendered to PDF as the annotated PDF payload too', async () => {
+    const calls = stubFetch({ ok: true, annotationPath: '/w/plan.docx.annot.json', reviewPath: '/w/plan.docx.annotated.pdf' })
+    const office: AnnotationDocument = {
+      ...document_,
+      figure: {
+        address: 'a', path: '/w/plan.docx',
+        mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        sha256: 'c'.repeat(64), pageCount: 2,
+      },
+      marks: [{ id: 'p1', kind: 'pen', color: '#000', points: [[0, 0], [1, 1]], page: 1 }],
+    }
+    await saveAnnotation('dsh-resource://file/session/s1/plan.docx', office, new Uint8Array([0x25, 0x50, 0x44, 0x46]))
+    const body = bodyOf(calls[0])
+    expect(body['annotatedPdf']).toBe('JVBERg==')
+    expect(body['reviewImage']).toBeUndefined()
+  })
+
   it('encodes an artifact larger than one base64 chunk', async () => {
     // The encoder walks the bytes in 32 KiB chunks; a single chunk would not exist.
     const bytes = new Uint8Array(0x8000 + 4).fill(7)

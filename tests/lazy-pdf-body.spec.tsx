@@ -15,6 +15,7 @@ vi.mock('../src/client/pdf/runtime', () => ({
     pageCount: 1,
     size: async () => ({ width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] }),
     render: async () => ({ dataUrl: 'data:image/png;base64,p1', width: 100, height: 100, pixelWidth: 100, pixelHeight: 100 }),
+    text: async () => [],
     destroy: async () => {},
   }),
 }))

@@ -10,6 +10,7 @@
 import { getDocument, PDFWorker } from 'pdfjs-dist'
 import type { PDFPageProxy } from 'pdfjs-dist'
 import { bundledPdfAssets, createPdfBinaryDataFactory, workerSource } from './assets'
+import { spansFromText, type PdfTextItemLike, type PdfTextSpan } from './text-layer'
 
 /** One rendered page: the bitmap, and the page size it stands for. */
 export interface PdfPageBitmap {
@@ -57,6 +58,12 @@ export interface PdfDocument {
    * @returns the rendered bitmap.
    */
   render(page: number, scale: number): Promise<PdfPageBitmap>
+  /**
+   * Read one page's text layer as page-unit boxes.
+   * @param page - 1-based page number.
+   * @returns non-empty text spans in content order.
+   */
+  text(page: number): Promise<readonly PdfTextSpan[]>
   /** Release the parser, its worker and the worker's source URL. */
   destroy(): Promise<void>
 }
@@ -94,9 +101,9 @@ export async function openPdf(data: Uint8Array<ArrayBuffer>): Promise<PdfDocumen
     URL.revokeObjectURL(sourceUrl)
   }
   /** Run one page-scoped read and always hand the page back to the parser. */
-  const withPage = async <T>(proxy: PDFPageProxy, read: (page: PDFPageProxy) => T): Promise<T> => {
+  const withPage = async <T>(proxy: PDFPageProxy, read: (page: PDFPageProxy) => T | Promise<T>): Promise<T> => {
     try {
-      return read(proxy)
+      return await read(proxy)
     } finally {
       proxy.cleanup()
     }
@@ -143,6 +150,18 @@ export async function openPdf(data: Uint8Array<ArrayBuffer>): Promise<PdfDocumen
             pixelWidth: canvas.width,
             pixelHeight: canvas.height,
           }
+        })
+      },
+      text: async (page: number): Promise<readonly PdfTextSpan[]> => {
+        const proxy = await pdf.getPage(page)
+        return await withPage(proxy, async (read) => {
+          const content = await read.getTextContent()
+          const viewport = read.getViewport({ scale: 1 })
+          const items: PdfTextItemLike[] = []
+          for (const item of content.items) {
+            if ('str' in item) items.push(item as unknown as PdfTextItemLike)
+          }
+          return spansFromText(items, viewport.transform, content.styles)
         })
       },
       destroy: release,

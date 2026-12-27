@@ -369,6 +369,29 @@ describe('the message the agent reads', () => {
     expect(en).toContain('annotated PDF: /w/report.pdf.annotated.pdf')
   })
 
+  it('names an Office document, its converted rendering and the source file to change', () => {
+    const office: AnnotationDocument = {
+      ...pagedDocument,
+      figure: {
+        ...pagedDocument.figure,
+        path: '/w/plan.docx',
+        mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        rendered: { via: 'officeKit', generation: 'g1', sha256: 'c'.repeat(64), missingFonts: ['宋体'] },
+      },
+    }
+    const zh = buildAnnotationMessage(office, { annotationPath: '/w/plan.docx.annot.json', reviewPath: '/w/plan.docx.annotated.pdf' }, 'zh')
+    expect(zh).toContain('【Office 标注】/w/plan.docx（共 12 页')
+    expect(zh).toContain('带批注 PDF：/w/plan.docx.annotated.pdf')
+    expect(zh).toContain('Office 文档的源文件')
+    expect(zh).toContain('转换后的渲染副本')
+    const en = buildAnnotationMessage(office, { annotationPath: '/w/plan.docx.annot.json', reviewPath: '/w/plan.docx.annotated.pdf' }, 'en')
+    expect(en).toContain('[Office annotations] /w/plan.docx (12 pages')
+    expect(en).toContain('source Office document')
+    expect(en).toContain('converted rendering')
+    // Non-Office paged documents keep the PDF wording.
+    expect(buildAnnotationMessage(pagedDocument, pagedPaths, 'zh')).toContain('处理该 PDF')
+  })
+
   it('measures a single-surface figure instead of counting pages', () => {
     const zh = buildAnnotationMessage(document_, paths, 'zh')
     expect(zh).toContain('（图面 10×10，标注 1 处')

@@ -96,6 +96,12 @@ describe('the document one whole-document save writes', () => {
     expect(Number.isNaN(Date.parse(document_.updatedAt))).toBe(false)
   })
 
+  it('carries Office rendered facts when the document has them', () => {
+    const rendered = { via: 'officeKit' as const, generation: 'g1', sha256: 'c'.repeat(64), missingFonts: ['宋体'] }
+    const document_ = buildPagedDocument(input({ figure: { ...input().figure, rendered } }))
+    expect(document_.figure.rendered).toEqual(rendered)
+  })
+
   it('stamps the save time as the creation time when the document is new', () => {
     const document_ = buildPagedDocument(input({ createdAt: null }))
     expect(Number.isNaN(Date.parse(document_.createdAt))).toBe(false)
