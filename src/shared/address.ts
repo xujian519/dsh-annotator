@@ -1,55 +1,113 @@
 /**
  * `dsh-resource://file/…` address grammar, as this plugin consumes it.
  *
- * Two scopes exist: `session/<sessionId>/<path>` (a path that may be relative to
- * the addressed Session's workspace or absolute) and `absolute/<path>` (a path
- * with no Session). Segments carry percent escapes; the path keeps its
- * separators literally.
+ * The grammar matches the Host's:
+ *
+ * - `session/<sessionId>/<path>[?host=<hostId>]` names a file in a Session's
+ *   workspace; the path may be relative or absolute, and `?host=` selects a
+ *   non-local execution host (omitted for the local filesystem).
+ * - `absolute/<path>` names a file by its absolute path with the leading `/`
+ *   dropped (`absolute/tmp/a.png` is `/tmp/a.png`; `absolute/C:/x` is `C:/x`; a
+ *   UNC path keeps an empty first segment, `absolute//server/share/x`).
+ *
+ * Query parameters and fragments after the path are not part of it. Every id
+ * and path segment is percent-decoded; a malformed escape rejects the address.
  * @module dsh-annotator/shared/address
  */
 
 /** One parsed file address. */
-export interface FileAddress {
-  /** Session scope of the address, absent for an `absolute` address. */
-  readonly sessionId?: string
-  /** Path exactly as the address carried it: relative, or absolute with a leading slash. */
-  readonly path: string
-}
+export type FileAddress =
+  | {
+    /** Session scope of the address. */
+    readonly scope: 'session'
+    /** The Session whose workspace resolves the path. */
+    readonly sessionId: string
+    /** Path as carried by the address: relative, or absolute with a leading `/`. */
+    readonly path: string
+    /** Non-local execution host identifier; absent for the local filesystem. */
+    readonly hostId?: string
+  }
+  | {
+    /** Session-less absolute scope. */
+    readonly scope: 'absolute'
+    /** Absolute path: `/a/b` on POSIX, `C:/a/b` for a drive, `//server/share/a` for UNC. */
+    readonly path: string
+  }
 
 /** Documented prefix of every file address. */
 const PREFIX = 'dsh-resource://file/'
 
 /**
- * Decode one address segment, leaving malformed escapes as their literal text.
- * @param segment - raw percent-encoded segment.
- * @returns the decoded segment.
+ * Whether a decoded first segment is a Windows drive (`C:`).
+ * @param segment - decoded path segment.
+ * @returns true for a single ASCII letter followed by a colon.
  */
-function decodeSegment(segment: string): string {
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    // A malformed escape is not a path the Host can resolve; keeping the literal
-    // text makes the downstream stat fail with a clear "no such file" instead.
-    return segment
+function isDriveSegment(segment: string): boolean {
+  return /^[A-Za-z]:$/u.test(segment)
+}
+
+/**
+ * Read the `host` query parameter when present before any `#` fragment.
+ * @param address - the complete address.
+ * @param suffixStart - index of the first `?` or `#`, or -1 when absent.
+ * @returns the decoded non-empty host id, or undefined.
+ */
+function parseHostQuery(address: string, suffixStart: number): string | undefined {
+  if (suffixStart === -1 || address[suffixStart] !== '?') return undefined
+  const hash = address.indexOf('#', suffixStart + 1)
+  const query = address.slice(suffixStart + 1, hash === -1 ? undefined : hash)
+  for (const part of query.split('&')) {
+    if (!part.startsWith('host=')) continue
+    const decoded = decodeURIComponent(part.slice('host='.length))
+    return decoded.length > 0 ? decoded : undefined
   }
+  return undefined
 }
 
 /**
  * Parse a `dsh-resource://file/…` address.
  * @param address - the address string taken from a preview tab.
- * @returns the parsed address, or undefined when the string is not a file address.
+ * @returns the parsed address, or undefined when the string is not a valid file address.
  */
 export function parseFileAddress(address: string): FileAddress | undefined {
-  if (!address.startsWith(PREFIX)) return undefined
-  const rest = address.slice(PREFIX.length)
-  if (rest.startsWith('session/')) {
-    const afterScope = rest.slice('session/'.length)
-    const slash = afterScope.indexOf('/')
-    if (slash <= 0) return undefined
-    return { sessionId: decodeSegment(afterScope.slice(0, slash)), path: decodeSegment(afterScope.slice(slash + 1)) }
+  try {
+    if (!address.startsWith(PREFIX)) return undefined
+    const end = address.search(/[?#]/u)
+    const [scope, ...rest] = address.slice(PREFIX.length, end === -1 ? undefined : end).split('/')
+    if (scope === 'session') {
+      const [id, ...segments] = rest
+      if (id === undefined || id === '' || segments.length === 0) return undefined
+      const hostId = parseHostQuery(address, end)
+      const path = segments.map(segment => decodeURIComponent(segment)).join('/')
+      return {
+        scope,
+        sessionId: decodeURIComponent(id),
+        path,
+        ...(hostId === undefined ? {} : { hostId }),
+      }
+    }
+    if (scope === 'absolute') {
+      const unc = rest[0] === '' && rest.length > 1
+      const decoded = (unc ? rest.slice(1) : rest).map(segment => decodeURIComponent(segment))
+      const [first] = decoded
+      if (first === undefined || first === '') return undefined
+      if (unc) return { scope, path: `//${decoded.join('/')}` }
+      return { scope, path: isDriveSegment(first) ? decoded.join('/') : `/${decoded.join('/')}` }
+    }
+    return undefined
+  } catch {
+    // `decodeURIComponent` throws URIError on a malformed escape.
+    return undefined
   }
-  if (rest.startsWith('absolute/')) return { path: decodeSegment(rest.slice('absolute/'.length)) }
-  return undefined
+}
+
+/**
+ * Whether a path is absolute on a POSIX or Windows filesystem.
+ * @param path - path text, possibly percent-decoded from an address.
+ * @returns true for a leading slash, a drive letter, or a UNC prefix.
+ */
+export function isAbsoluteFilePath(path: string): boolean {
+  return /^(?:\/|\\\\|[A-Za-z]:[/\\])/u.test(path)
 }
 
 /**

@@ -7,8 +7,8 @@
  * marks live in the converted PDF's page units.
  * @module dsh-annotator/client/OfficeBody
  */
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react'
-import { parseFileAddress } from '../shared/address'
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { isAbsoluteFilePath, parseFileAddress } from '../shared/address'
 import type { RenderedFigureFacts } from '../shared/annotation'
 import { resolveTranslate, type AnnotatorBodyProps, type BodyContent, type Translate } from './annotator-contract'
 import type { DocumentSeat } from './document-seat'
@@ -85,6 +85,9 @@ export function OfficeAnnotatorBody(props: OfficeBodyProps): ReactNode {
   const revision = request?.revision
   const address = props.resourceAddress ?? ''
   const { renderOffice, sessionId } = props
+  // Read at call time so a rebuilt seat does not restart the conversion effect.
+  const seatRef = useRef(props.seat)
+  seatRef.current = props.seat
   const [state, setState] = useState<OfficeState>({ kind: 'loading' })
 
   useEffect(() => {
@@ -93,15 +96,24 @@ export function OfficeAnnotatorBody(props: OfficeBodyProps): ReactNode {
     let live = true
     setState({ kind: 'loading' })
     const parsed = parseFileAddress(address)
-    const path = parsed?.path
-    const scope = parsed?.sessionId ?? sessionId
-    if (path === undefined) {
+    const sourcePath = parsed?.path
+    const remoteHost = parsed?.scope === 'session' && parsed.hostId !== undefined
+    const scope = parsed?.scope === 'session' ? parsed.sessionId : sessionId
+    if (sourcePath === undefined || remoteHost) {
       setState({ kind: 'failed', unavailable: true, detail: '' })
       request.failed()
       return () => { live = false; controller.abort() }
     }
     void (async () => {
       try {
+        // officeKit renders only the absolute source path; a session-relative
+        // address is resolved to that path by the Host's annotation route first.
+        let path = sourcePath
+        if (!isAbsoluteFilePath(path)) {
+          const loaded = await seatRef.current.load(address, controller.signal)
+          if (!live) return
+          path = loaded.path
+        }
         const result = await renderOffice(scope, path, controller.signal)
         if (!live) return
         if (!result.ok) {

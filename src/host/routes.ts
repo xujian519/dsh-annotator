@@ -66,12 +66,14 @@ async function resolveTarget(
 ): Promise<{ ok: true; target: FigureTarget } | { ok: false; message: string }> {
   const parsed = parseFileAddress(address)
   if (parsed === undefined) return { ok: false, message: `not a file address: ${address}` }
+  if (parsed.scope === 'session' && parsed.hostId !== undefined) {
+    return { ok: false, message: `cannot annotate a file on a non-local host: ${parsed.hostId}` }
+  }
   let absolute: string
-  if (isAbsolute(parsed.path)) {
+  if (parsed.scope === 'absolute' || isAbsolute(parsed.path)) {
     absolute = parsed.path
   } else {
-    const sessionId = parsed.sessionId
-    const cwd = sessionId === undefined ? undefined : await deps.sessionCwd(sessionId)
+    const cwd = await deps.sessionCwd(parsed.sessionId)
     if (cwd === undefined) {
       return { ok: false, message: `cannot resolve this Session's directory for a relative path: ${address}` }
     }
