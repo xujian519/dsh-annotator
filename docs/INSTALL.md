@@ -8,9 +8,9 @@ dsh-annotator 是一个标准的 DeepSeek Harness（DSH）第三方插件包，�
 
 DSH 的 profile 位于 `$DSH_HOME/profiles/<profile>/`，常见的 Web profile 名是 `web`。下面的命令里把 `<profile>` 换成你实际使用的 profile 名。
 
-## 把提示词发给智能体
+## 复制这段提示词发给智能体
 
-复制下面这段话，发给你的编程智能体，由它定位 profile、选择安装方式并验证：
+复制下面这段话，发给你的编程智能体。它会定位 DSH profile、在 npm / GitHub Release / 本地构建三条路径里选择可用的一种完成安装，并实际验证插件可用；不需要用户自己敲命令。
 
 ```text
 请把 GitHub 仓库 https://github.com/xujian519/dsh-annotator 安装成我的 DeepSeek Harness（DSH）插件，并实际验证它能用。
