@@ -25,7 +25,9 @@ DeepSeek Harness 插件：在右侧栏的文档预览里**直接圈画标注**�
 
 ## 安装
 
-### 把这段话发给你的智能体
+最省事的方式：把下面这段话直接复制发给你的智能体（如 Claude Code、Cursor、Codex 或 DSH 内置智能体）。它会自行检查环境，从 npm、GitHub Release、本地构建三条路径中选一条完成安装，接入你的 DSH profile 并验证插件可用；你不需要自己敲命令。
+
+### 复制这段提示词发给智能体
 
 ```text
 请把 GitHub 仓库 https://github.com/xujian519/dsh-annotator 安装成我的 DeepSeek Harness（DSH）插件，并实际验证它能用。
