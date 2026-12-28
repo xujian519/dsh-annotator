@@ -25,7 +25,19 @@ export const ANNOTATION_VERSION = 1
 export const ANNOTATION_VERSION_V2 = 2
 
 /** One mark's shape kind. */
-export type MarkKind = 'arrow' | 'rect' | 'ellipse' | 'pen' | 'text'
+export type MarkKind = 'arrow' | 'rect' | 'ellipse' | 'pen' | 'text' | 'highlight' | 'mask'
+
+/** Stroke/type weight class a mark may choose. */
+export type MarkWidth = 'fine' | 'mid' | 'bold'
+
+/** Every width class a stored mark may declare. */
+export const MARK_WIDTHS: readonly MarkWidth[] = ['fine', 'mid', 'bold']
+
+/** How an arrow with a third point bends through it. */
+export type ArrowBend = 'poly' | 'curve'
+
+/** Every bend style a stored arrow may declare. */
+export const ARROW_BENDS: readonly ArrowBend[] = ['poly', 'curve']
 
 /** What the reader wants done about a mark. */
 export type MarkIntent = 'fix' | 'suggest' | 'question'
@@ -41,6 +53,18 @@ export const MARK_STATUSES: readonly MarkStatus[] = ['open', 'sent', 'resolved']
 
 /** One point in figure pixel coordinates. */
 export type FigurePoint = readonly [number, number]
+
+/** CSS hex color accepted for a mark (3, 4, 6 or 8 hex digits). */
+const MARK_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/u
+
+/**
+ * Whether a value is a safe hex color for a mark.
+ * @param value - candidate value from the wire or a draft.
+ * @returns true when the value is a hex color string.
+ */
+export function isMarkColor(value: unknown): value is string {
+  return typeof value === 'string' && MARK_COLOR_PATTERN.test(value)
+}
 
 /** A rectangle in figure pixels: x, y, width, height. */
 export type FigureBox = readonly [number, number, number, number]
@@ -125,6 +149,38 @@ export interface AnnotationMark {
   readonly status?: MarkStatus
   /** ISO timestamp of the last time the mark was sent to the session. */
   readonly sentAt?: string
+  /** Weight class; omitted marks use `mid` so older documents keep their look. */
+  readonly w?: MarkWidth
+  /** Bend style of a three-point arrow; straight two-point arrows omit it. */
+  readonly bend?: ArrowBend
+  /** Whether the mark's colour follows its intent automatically. */
+  readonly auto?: boolean
+}
+
+/**
+ * A mark's width class, with the legacy default applied.
+ * @param mark - the mark.
+ * @returns its width class.
+ */
+export function markWidth(mark: AnnotationMark): MarkWidth {
+  return mark.w ?? 'mid'
+}
+
+/** Native PDF annotation object name shown for one mark. */
+export function nativeObjName(mark: Pick<AnnotationMark, 'kind' | 'bend' | 'points'>): string {
+  if (mark.kind === 'arrow' && mark.bend !== undefined && mark.points.length >= 3) {
+    return '/Ink（箭头外观流）'
+  }
+  const names: Readonly<Record<MarkKind, string>> = {
+    arrow: '/Line（箭头外观流）',
+    rect: '/Square',
+    ellipse: '/Circle',
+    pen: '/Ink',
+    text: '/FreeText',
+    highlight: '/Ink（高亮外观流）',
+    mask: '/Square（实心填充）',
+  }
+  return names[mark.kind]
 }
 
 /**
@@ -283,15 +339,24 @@ function round(value: number): number {
 }
 
 /** Describe one mark's shape in words, for the model-facing summary. */
-function describeShape(mark: AnnotationMark, locale: SummaryLocale): string {
+export function describeShape(mark: AnnotationMark, locale: SummaryLocale): string {
   const [first, second] = mark.points
   const zh = locale === 'zh'
   switch (mark.kind) {
-    case 'arrow':
+    case 'arrow': {
+      const last = mark.points[mark.points.length - 1]
+      const middle = mark.points[1]
+      if (mark.bend !== undefined && first !== undefined && last !== undefined && middle !== undefined && mark.points.length >= 3) {
+        const suffix = zh
+          ? (mark.bend === 'curve' ? '（曲线）' : '（折线）')
+          : (mark.bend === 'curve' ? ' (curve)' : ' (polyline)')
+        return `${zh ? '箭头' : 'arrow'} (${round(first[0])},${round(first[1])}) → (${round(middle[0])},${round(middle[1])}) → (${round(last[0])},${round(last[1])})${suffix}`
+      }
       return first !== undefined && second !== undefined
         ? (zh ? `箭头 (${round(first[0])},${round(first[1])}) → (${round(second[0])},${round(second[1])})`
           : `arrow (${round(first[0])},${round(first[1])}) → (${round(second[0])},${round(second[1])})`)
         : (zh ? '箭头' : 'arrow')
+    }
     case 'rect':
       return first !== undefined && second !== undefined
         ? (zh ? `矩形 (${round(first[0])},${round(first[1])})-(${round(second[0])},${round(second[1])})`
@@ -308,6 +373,13 @@ function describeShape(mark: AnnotationMark, locale: SummaryLocale): string {
       return first !== undefined
         ? (zh ? `文字 位于 (${round(first[0])},${round(first[1])})` : `text at (${round(first[0])},${round(first[1])})`)
         : (zh ? '文字' : 'text')
+    case 'highlight':
+      return zh ? `高亮（${mark.points.length} 点）` : `highlight (${mark.points.length} points)`
+    case 'mask':
+      return first !== undefined && second !== undefined
+        ? (zh ? `遮挡 (${round(first[0])},${round(first[1])})-(${round(second[0])},${round(second[1])})`
+          : `mask (${round(first[0])},${round(first[1])})-(${round(second[0])},${round(second[1])})`)
+        : (zh ? '遮挡' : 'mask')
   }
 }
 
@@ -388,6 +460,15 @@ export function describeIntent(intent: MarkIntent, locale: SummaryLocale): strin
 }
 
 /**
+ * Render one mark's number as a circled glyph, falling back to plain digits past ten.
+ * @param number - one-based mark number.
+ * @returns the marker shown in messages and edit toasts.
+ */
+export function markMarker(number: number): string {
+  return ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'][number - 1] ?? `${number}.`
+}
+
+/**
  * Render one mark as a numbered block the model reads: a heading with its
  * shape and target, an anchor line when it landed on an element, and the note.
  * @param mark - the mark to describe.
@@ -398,7 +479,7 @@ export function describeIntent(intent: MarkIntent, locale: SummaryLocale): strin
 export function describeMark(mark: AnnotationMark, index: number, locale: SummaryLocale, includeDiagnostics = false): string {
   const zh = locale === 'zh'
   const number = markNumber(mark, index)
-  const marker = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'][number - 1] ?? `${number}.`
+  const marker = markMarker(number)
   // A mark that names a page carries it, so one numbered list can span the pages
   // of a document without its coordinates becoming ambiguous.
   const page = mark.page === undefined ? '' : (zh ? `第 ${mark.page} 页 ` : `page ${mark.page} `)

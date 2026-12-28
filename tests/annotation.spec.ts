@@ -17,6 +17,9 @@ import {
   describeMark,
   describeMarkList,
   describeMarks,
+  isMarkColor,
+  markWidth,
+  nativeObjName,
   pageFileSuffix,
 } from '../src/shared/annotation'
 import { readAnnotation, readAnnotationDocument, writeAnnotation } from '../src/host/store'
@@ -122,6 +125,8 @@ describe('document validation', () => {
     expect(() => readAnnotationDocument(withMark({ kind: 'pen', color: '#000', points: [[0, 0]] }))).toThrow(/needs an id/)
     expect(() => readAnnotationDocument(withMark({ id: '', kind: 'pen', color: '#000', points: [[0, 0]] }))).toThrow(/needs an id/)
     expect(() => readAnnotationDocument(withMark({ id: 'x', kind: 'pen', points: [[0, 0]] }))).toThrow(/needs a color/)
+    expect(() => readAnnotationDocument(withMark({ id: 'x', kind: 'pen', color: 'red', points: [[0, 0]] }))).toThrow(/color must be a hex color/)
+    expect(() => readAnnotationDocument(withMark({ id: 'x', kind: 'pen', color: '#fff"/><image/>', points: [[0, 0]] }))).toThrow(/color must be a hex color/)
     expect(() => readAnnotationDocument(withMark({ id: 'x', kind: 'pen', color: '#000', points: 'none' }))).toThrow(/coordinate pair/)
     expect(() => readAnnotationDocument(withMark({ id: 'x', kind: 'pen', color: '#000', points: [['a', 'b']] })))
       .toThrow(/coordinate pair/)
@@ -229,6 +234,33 @@ describe('document validation', () => {
     expect(() => readAnnotationDocument(withMark({ ...base, status: 'done' }))).toThrow(/unknown status/)
     expect(() => readAnnotationDocument(withMark({ ...base, status: false }))).toThrow(/unknown status/)
     expect(() => readAnnotationDocument(withMark({ ...base, sentAt: 5 }))).toThrow(/sentAt must be a string/)
+  })
+
+  it('accepts and validates the v3 width, bend and auto fields and the new kinds', () => {
+    const withMark = (mark: unknown): unknown => ({ ...document_, marks: [mark] })
+    const base = { id: 'x', kind: 'arrow', color: '#000', points: [[0, 0], [1, 1]] }
+    const valid = readAnnotationDocument(withMark({ ...base, w: 'bold', auto: true }))
+    expect(valid.marks[0]).toMatchObject({ w: 'bold', auto: true })
+    const bent = readAnnotationDocument(withMark({
+      ...base, points: [[0, 0], [5, 5], [10, 0]], bend: 'curve',
+    }))
+    expect(bent.marks[0]?.bend).toBe('curve')
+    for (const mark of [
+      { id: 'h', kind: 'highlight', color: '#eab308', points: [[0, 0], [1, 1]], w: 'fine' },
+      { id: 'k', kind: 'mask', color: '#e03131', points: [[0, 0], [10, 10]], w: 'mid' },
+    ]) expect(readAnnotationDocument(withMark(mark)).marks[0]?.kind).toBe(mark.kind)
+    expect(() => readAnnotationDocument(withMark({ ...base, w: 'huge' }))).toThrow(/unknown width/)
+    expect(() => readAnnotationDocument(withMark({ ...base, w: 2 }))).toThrow(/unknown width/)
+    expect(() => readAnnotationDocument(withMark({ ...base, bend: 'zigzag' }))).toThrow(/unknown bend/)
+    expect(() => readAnnotationDocument(withMark({
+      ...base, points: [[0, 0], [5, 5], [10, 0]], bend: 1,
+    }))).toThrow(/unknown bend/)
+    expect(() => readAnnotationDocument(withMark({ ...base, bend: 'poly' }))).toThrow(/bend requires an arrow with three points/)
+    expect(() => readAnnotationDocument(withMark({
+      ...base, kind: 'rect', bend: 'poly',
+    }))).toThrow(/bend requires an arrow with three points/)
+    expect(() => readAnnotationDocument(withMark({ ...base, auto: 'yes' }))).toThrow(/auto must be a boolean/)
+    expect(() => readAnnotationDocument(withMark({ ...base, auto: 1 }))).toThrow(/auto must be a boolean/)
   })
 
   it('accepts anchor kinds and Office rendered facts, and caps stored font lists', () => {
@@ -694,6 +726,56 @@ describe('model-facing summary', () => {
       id: `m${index}`, kind: 'text' as const, color: '#000', points: [[index, index]] as const,
     }))
     expect(describeMark(defined(many[10]), 10, 'zh').startsWith('11.')).toBe(true)
+  })
+
+  it('describes highlights, masks and bent arrows in both languages', () => {
+    const mark = (overrides: Partial<AnnotationMark>): AnnotationMark => ({
+      id: 'v', kind: 'arrow', color: '#000', points: [[1, 2], [3, 4], [5, 6]], ...overrides,
+    })
+    expect(describeMark(mark({ kind: 'highlight', points: [[0, 0], [1, 1]] }), 0, 'zh'))
+      .toBe('① [修改] 高亮（2 点）\n- 说明：（未写说明）')
+    expect(describeMark(mark({ kind: 'highlight', points: [[0, 0]] }), 0, 'en'))
+      .toBe('① [fix] highlight (1 points)\n- note: (no note)')
+    expect(describeMark(mark({ kind: 'mask', points: [[1, 2], [7, 8]] }), 0, 'zh'))
+      .toBe('① [修改] 遮挡 (1,2)-(7,8)\n- 说明：（未写说明）')
+    expect(describeMark(mark({ kind: 'mask', points: [[1, 2], [7, 8]] }), 0, 'en'))
+      .toBe('① [fix] mask (1,2)-(7,8)\n- note: (no note)')
+    expect(describeMark(mark({ kind: 'mask', points: [[1, 2]] }), 0, 'zh')).toContain('遮挡\n')
+    expect(describeMark(mark({ kind: 'mask', points: [] }), 0, 'en')).toContain('mask\n')
+    expect(describeMark(mark({ bend: 'curve', points: [[1, 2], [3, 0], [5, 4]] }), 0, 'zh'))
+      .toBe('① [修改] 箭头 (1,2) → (3,0) → (5,4)（曲线）\n- 说明：（未写说明）')
+    expect(describeMark(mark({ bend: 'poly', points: [[1, 2], [3, 0], [5, 4]] }), 0, 'en'))
+      .toBe('① [fix] arrow (1,2) → (3,0) → (5,4) (polyline)\n- note: (no note)')
+    expect(describeMark(mark({ bend: 'curve', points: [[1, 2], [3, 0], [5, 4]] }), 0, 'en')).toContain('(curve)')
+    expect(describeMark(mark({ bend: 'poly', points: [[1, 2], [3, 0], [5, 4]] }), 0, 'zh')).toContain('（折线）')
+    // A stored bend on a two-point arrow is ignored; it still reads as a straight arrow.
+    expect(describeMark(mark({ bend: 'poly', points: [[1, 2], [5, 4]] }), 0, 'zh'))
+      .toBe('① [修改] 箭头 (1,2) → (5,4)\n- 说明：（未写说明）')
+  })
+
+  it('maps widths to their legacy default and kinds to native PDF object names', () => {
+    expect(isMarkColor('#e5484d')).toBe(true)
+    expect(isMarkColor('#000')).toBe(true)
+    expect(isMarkColor('#abcd')).toBe(true)
+    expect(isMarkColor('#aabbccdd')).toBe(true)
+    expect(isMarkColor('red')).toBe(false)
+    expect(isMarkColor('#12345')).toBe(false)
+    expect(isMarkColor(7)).toBe(false)
+    expect(markWidth({ id: 'a', kind: 'pen', color: '#000', points: [[0, 0]] })).toBe('mid')
+    expect(markWidth({ id: 'a', kind: 'pen', color: '#000', points: [[0, 0]], w: 'fine' })).toBe('fine')
+    expect(markWidth({ id: 'a', kind: 'pen', color: '#000', points: [[0, 0]], w: 'bold' })).toBe('bold')
+    const named = (kind: MarkKind, extra: Partial<AnnotationMark> = {}): AnnotationMark =>
+      ({ id: 'n', kind, color: '#000', points: [[0, 0], [1, 1]], ...extra })
+    expect(nativeObjName(named('arrow'))).toBe('/Line（箭头外观流）')
+    expect(nativeObjName(named('arrow', { bend: 'poly', points: [[0, 0], [5, 5], [10, 0]] }))).toBe('/Ink（箭头外观流）')
+    expect(nativeObjName(named('arrow', { bend: 'curve', points: [[0, 0], [5, 5], [10, 0]] }))).toBe('/Ink（箭头外观流）')
+    expect(nativeObjName(named('arrow', { bend: 'poly' }))).toBe('/Line（箭头外观流）')
+    expect(nativeObjName(named('rect'))).toBe('/Square')
+    expect(nativeObjName(named('ellipse'))).toBe('/Circle')
+    expect(nativeObjName(named('pen'))).toBe('/Ink')
+    expect(nativeObjName(named('text'))).toBe('/FreeText')
+    expect(nativeObjName(named('highlight'))).toBe('/Ink（高亮外观流）')
+    expect(nativeObjName(named('mask'))).toBe('/Square（实心填充）')
   })
 
   it('names a shape without geometry when the mark carries too few points', () => {

@@ -189,3 +189,30 @@ describe('delivering the document', () => {
     expect(defined(parts[0]).text).toContain('[figure annotations]')
   })
 })
+
+
+describe('the draft seat carried across the PDF chunk', () => {
+  it('reads, writes and clears one document draft through browser storage', () => {
+    const data = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => { data.set(key, value) },
+      removeItem: (key: string) => { data.delete(key) },
+    })
+    const seat = createDocumentSeat({ sessions: undefined, fileUpload: undefined, sessionId: 's1', locale: 'zh' })
+    const address = 'dsh-resource://file/session/s1/report.pdf'
+    const marks = [input().marks[0] as PagedAnnotationInput['marks'][number]]
+    expect(seat.drafts.read(address, 'c'.repeat(64))).toEqual({ state: 'none' })
+    expect(seat.drafts.write(address, 'c'.repeat(64), marks, '整体说明', 2)).toBe(true)
+    const key = 'dsh-annotator:draft:v1:' + address
+    expect(data.has(key)).toBe(true)
+    const read = seat.drafts.read(address, 'c'.repeat(64))
+    expect(read).toMatchObject({
+      state: 'match',
+      draft: { v: 1, sha256: 'c'.repeat(64), summary: '整体说明', page: 2 },
+    })
+    if (read.state === 'match') expect(read.draft.marks.map(entry => entry.id)).toEqual(['m1'])
+    seat.drafts.clear(address)
+    expect(data.has(key)).toBe(false)
+  })
+})

@@ -26,6 +26,11 @@ const seat: DocumentSeat = {
   load: async () => ({ path: '/w/a.docx', mediaType: 'application/msword', sha256: 'a'.repeat(64), annotation: null }),
   save: async () => ({ annotationPath: '/w/a.docx.annot.json', reviewPath: '/w/a.docx.annotated.pdf' }),
   send: async () => [],
+  drafts: {
+    read: () => ({ state: 'none' }),
+    write: () => true,
+    clear: () => {},
+  },
 }
 
 /** One renderer load request with spied callbacks. */

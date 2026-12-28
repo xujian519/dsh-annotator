@@ -334,6 +334,14 @@ describe('annotation route edge cases', () => {
     expect(answer.body['figure']).toMatchObject({ path: join(directory, 'fig1.svg') })
   })
 
+  it('normalizes dot segments in an absolute address before naming the figure', async () => {
+    const answer = await callRoute({ sessionCwd: async () => undefined }, {
+      url: `/dsh-annotator/annotation?address=${encodeURIComponent(absoluteAddress('sub/../fig1.svg'))}`,
+    })
+    expect(answer.status).toBe(200)
+    expect(answer.body['figure']).toMatchObject({ path: join(directory, 'fig1.svg') })
+  })
+
   it('refuses a relative address when no Session directory can be resolved', async () => {
     const answer = await callRoute({ sessionCwd: async () => undefined }, {
       url: `/dsh-annotator/annotation?address=${encodeURIComponent('dsh-resource://file/session/s1/fig1.svg')}`,

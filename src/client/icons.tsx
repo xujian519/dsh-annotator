@@ -9,10 +9,12 @@ import type { ReactNode } from 'react'
 
 /** Every icon the annotator chrome draws. */
 export type IconName =
-  | 'view' | 'annotate' | 'select' | 'pick' | 'quote' | 'arrow' | 'rect' | 'ellipse' | 'pen' | 'text'
+  | 'view' | 'annotate' | 'select' | 'pick' | 'quote' | 'arrow' | 'rect' | 'ellipse' | 'highlight' | 'mask' | 'pen' | 'text'
+  | 'width'
   | 'undo' | 'redo' | 'more' | 'minus' | 'plus' | 'fit'
   | 'copy' | 'save' | 'send' | 'check' | 'alert' | 'pin' | 'checkCircle' | 'rotate'
   | 'chevronDown' | 'chevronUp' | 'trash' | 'x' | 'keyboard' | 'target' | 'panel' | 'diagnose'
+  | 'sheet' | 'file' | 'image'
 
 /** Paths for one icon, in a 24×24 stroke grid. */
 const GLYPHS: Record<IconName, ReactNode> = {
@@ -24,6 +26,9 @@ const GLYPHS: Record<IconName, ReactNode> = {
   arrow: <path d="M7 17L17 7M8.5 7H17v8.5" />,
   rect: <rect x="4" y="4" width="16" height="16" rx="2.2" />,
   ellipse: <circle cx="12" cy="12" r="8" />,
+  highlight: <><path d="M4 17l7.5-7.5 3 3L7 20H4z" /><path d="M13 8l3 3" /><path d="M10 20h10" /></>,
+  mask: <rect x="4" y="6" width="16" height="12" rx="2" fill="currentColor" stroke="none" />,
+  width: <path d="M4 7h16M4 12h16M4 17h16" />,
   pen: <><path d="M12.5 19.5H21" /><path d="M16.4 3.9a2.2 2.2 0 0 1 3.1 3.1L8.2 18.3 4 19.4l1.1-4.2z" /></>,
   text: <path d="M4.5 7V5h15v2M12 5v14M9 19h6" />,
   undo: <path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />,
@@ -48,6 +53,9 @@ const GLYPHS: Record<IconName, ReactNode> = {
   target: <><circle cx="12" cy="12" r="7.5" /><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4" /></>,
   panel: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.2" /><path d="M3.5 14.5h17" /></>,
   diagnose: <><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" /><path d="M8.5 12h7M12 8.5v7" /></>,
+  sheet: <><path d="M6.5 3.5h8L19 8v12.5H6.5z" /><path d="M14.5 3.5V8H19" /><path d="M9.5 12h6M9.5 15.5h6M9.5 8.5h2.5" /></>,
+  file: <><path d="M14 2.8H6.5a2 2 0 0 0-2 2v14.4a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8.3z" /><path d="M14 2.8v5.5h5.5" /></>,
+  image: <><rect x="3" y="4" width="18" height="16" rx="2.2" /><circle cx="8.5" cy="9.5" r="1.6" /><path d="M21 15.5l-5-5-8.5 8.5" /></>,
 }
 
 /**

@@ -55,6 +55,17 @@ describe('the annotator stylesheet', () => {
     expect(STYLES).not.toMatch(/#e6e6e6|#c8c8c8/iu)
   })
 
+  it('animates fresh badges and popovers, and turns motion off when reduced', () => {
+    expect(STYLES).toContain('@keyframes badgeIn{from{opacity:0;transform:scale(.6)}to{opacity:1;transform:scale(1)}}')
+    expect(STYLES).toMatch(/\.da-badge-pop\{[^}]*animation:badgeIn \.32s/)
+    expect(STYLES).toMatch(/\.da-pop\{[^}]*animation:popIn /)
+    expect(STYLES).toMatch(/\.da-menu-pop\{[^}]*animation-name:popInDown/)
+    expect(STYLES).toContain('@keyframes popIn{')
+    expect(STYLES).toContain('@keyframes popInDown{')
+    expect(STYLES).toMatch(/\.da-swatch\{[^}]*transition:/)
+    expect(STYLES).toMatch(/\.da-handle\{[^}]*transition:/)
+    expect(STYLES).toMatch(/@media \(prefers-reduced-motion: reduce\)\{[^}]*animation:none/)
+  })
   it('gives the wait for the first page a box that holds the pane’s frame', () => {
     // The page slot is sized like the body's own column: without it the pane
     // collapses to a line of text until the page arrives.

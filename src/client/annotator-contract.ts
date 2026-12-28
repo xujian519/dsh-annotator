@@ -59,12 +59,30 @@ export interface SurfaceDraft {
   readonly marks: readonly AnnotationMark[]
 }
 
+/** Document facts the read-only outward review preview reads. */
+export interface ReviewDocument {
+  /** Absolute path of the document on the Host. */
+  readonly path: string
+  /** Content hash of the document, for the version label. */
+  readonly sha256: string
+  /** Resolved media type of the document. */
+  readonly mediaType: string
+  /** Current page of a paged document. */
+  readonly page?: number | undefined
+  /** Page count of a paged document; absent for a single surface. */
+  readonly pageCount?: number | undefined
+  /** Every mark of the document, in document order. */
+  readonly marks: readonly AnnotationMark[]
+}
+
 /** Everything the body reads; all of it arrives through the composed props. */
 export interface AnnotatorBodyProps {
   /** Document content: complete bytes for a `bytes-complete` renderer. */
   readonly content?: BodyContent | undefined
   /** The page a paged renderer put on screen, when this body annotates one page. */
   readonly page?: PageSurface | undefined
+  /** Document-wide facts for the outward review preview, when an owner holds them. */
+  readonly reviewDocument?: ReviewDocument | undefined
   /** Marks this surface had before it mounted; a saved document still wins over them. */
   readonly draft?: SurfaceDraft | undefined
   /** Reports every edit, so an owner that unmounts surfaces loses no unsaved work. */

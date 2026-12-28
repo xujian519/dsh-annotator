@@ -1,7 +1,7 @@
 /** Mark rendering, review-image composition, and figure sanitizing. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AnnotationMark } from '../src/shared/annotation'
-import { isStrokeKind, markPathData, textMarkBox } from '../src/client/render'
+import { arrowGeometry, curveControl, isStrokeKind, markPathData, textMarkBox } from '../src/client/render'
 import { bytesToDataUrl, composeReviewSvg, rasterizePng } from '../src/client/export'
 import { anchorAtPoint, figureSvgMarkup, parseFigureSvg, svgIntrinsicSize, svgViewBox } from '../src/client/figure-dom'
 import { defined, installDom, stubRasterizer, stubRect } from './dom'
@@ -12,7 +12,7 @@ const pen: AnnotationMark = { id: 'p', kind: 'pen', color: '#000', points: [[0, 
 describe('mark geometry', () => {
   it('draws an arrow as a shaft plus two head strokes', () => {
     const path = markPathData(arrow)
-    expect(path?.split('M').length).toBe(3)
+    expect(path?.split('M').length).toBe(4)
   })
 
   it('normalizes opposite corners into a rectangle', () => {
@@ -56,8 +56,43 @@ describe('mark geometry', () => {
     expect(markPathData({ id: 'x', kind: 'pen', color: '#000', points: [] })).toBeUndefined()
   })
 
+  it('draws a highlight as a polyline, a mask as a normalized box, and widths resize both', () => {
+    expect(markPathData({ id: 'h', kind: 'highlight', color: '#eab308', points: [[0, 0], [5, 5], [10, 0]] }))
+      .toBe('M 0 0 L 5 5 L 10 0')
+    expect(markPathData({ id: 'h', kind: 'highlight', color: '#eab308', points: [] })).toBeUndefined()
+    expect(markPathData({ id: 'k', kind: 'mask', color: '#000', points: [[30, 20], [10, 5]] }))
+      .toBe('M 10 5 H 30 V 20 H 10 Z')
+    expect(markPathData({ id: 'k', kind: 'mask', color: '#000', points: [[30, 20]] })).toBeUndefined()
+    const wide = textMarkBox({ id: 't', kind: 'text', color: '#000', points: [[0, 0]], text: 'note', w: 'bold' })
+    const narrow = textMarkBox({ id: 't', kind: 'text', color: '#000', points: [[0, 0]], text: 'note', w: 'fine' })
+    expect(wide?.width ?? 0).toBeGreaterThan(narrow?.width ?? 0)
+    expect(wide?.height ?? 0).toBeGreaterThan(narrow?.height ?? 0)
+  })
+
+  it('bends an arrow through its middle point, as a polyline or a curve', () => {
+    expect(curveControl([0, 0], [5, 5], [10, 0])).toEqual([5, 10])
+    const points = [[0, 0], [5, 5], [10, 0]] as const
+    expect(markPathData({ id: 'a', kind: 'arrow', color: '#000', points, bend: 'poly' }))
+      .toMatch(/^M 0 0 L 5 5 L 10 0 M 10 0 L/u)
+    expect(markPathData({ id: 'a', kind: 'arrow', color: '#000', points, bend: 'curve' }))
+      .toMatch(/^M 0 0 Q 5 10 10 0 M 10 0 L/u)
+    // A bend with too few points still draws a straight arrow.
+    expect(markPathData({ id: 'a', kind: 'arrow', color: '#000', points: [[0, 0], [10, 0]], bend: 'poly' }))
+      .toMatch(/^M 0 0 L 10 0 M 10 0 L/u)
+    expect(arrowGeometry([], undefined, 3)).toBeUndefined()
+    expect(arrowGeometry([[1, 2]], undefined, 3)).toBeUndefined()
+    // Zero-length direction falls back to pointing right instead of dividing by zero.
+    const still = markPathData({ id: 'a', kind: 'arrow', color: '#000', points: [[2, 2], [2, 2]] })
+    expect(still).toBe('M 2 2 L 2 2 M 2 2 L -9.9 8.5 M 2 2 L -9.9 -4.5')
+    // Larger strokes get larger heads.
+    const fine = markPathData({ id: 'a', kind: 'arrow', color: '#000', points: [[0, 0], [10, 0]], w: 'fine' })
+    const bold = markPathData({ id: 'a', kind: 'arrow', color: '#000', points: [[0, 0], [10, 0]], w: 'bold' })
+    expect(fine).not.toBe(bold)
+  })
+
   it('separates the shapes that draw as strokes from the one that draws as text', () => {
-    for (const kind of ['arrow', 'rect', 'ellipse', 'pen'] as const) expect(isStrokeKind(kind), kind).toBe(true)
+    for (const kind of ['arrow', 'rect', 'ellipse', 'pen', 'highlight'] as const) expect(isStrokeKind(kind), kind).toBe(true)
+    expect(isStrokeKind('mask')).toBe(false)
     expect(isStrokeKind('text')).toBe(false)
   })
 
@@ -70,6 +105,23 @@ describe('mark geometry', () => {
 })
 
 describe('review image', () => {
+  it('writes a solid mask rectangle and a translucent highlight into the review image', () => {
+    const svg = composeReviewSvg(
+      { kind: 'svg', markup: '<svg width="10" height="10"><rect width="10" height="10"/></svg>', viewBox: '0 0 10 10', width: 10, height: 10 },
+      [
+        { id: 'k', kind: 'mask', color: '#e03131', points: [[5, 6], [45, 36]] },
+        { id: 'h', kind: 'highlight', color: '#eab308', points: [[8, 20], [30, 20]] },
+        { id: 'k1', kind: 'mask', color: '#e03131', points: [[1, 1]] },
+        { id: 'h0', kind: 'highlight', color: '#eab308', points: [] },
+      ],
+    )
+    expect(svg.match(/fill="#0f141b"/gu)).toHaveLength(1)
+    expect(svg).toContain('<rect x="5" y="6" width="40" height="30" fill="#0f141b"/>')
+    expect(svg).toContain('stroke-width="14"')
+    expect(svg).toContain('opacity="0.32"')
+    expect(svg).toContain('mix-blend-mode:multiply')
+    expect(svg.match(/mix-blend-mode:multiply/gu)).toHaveLength(1)
+  })
   it('embeds the figure and every mark, and escapes note text', () => {
     const svg = composeReviewSvg(
       { kind: 'svg', markup: '<svg width="10" height="10"><rect width="10" height="10"/></svg>', viewBox: '0 0 10 10', width: 10, height: 10 },
@@ -119,6 +171,15 @@ describe('review image', () => {
     expect(svg).not.toContain('第一条说明')
     expect(svg).not.toContain('已经解决')
     expect(svg).not.toContain('#1971c2')
+  })
+
+  it('escapes a crafted color instead of letting it become SVG markup', () => {
+    const svg = composeReviewSvg(
+      { kind: 'raster', dataUrl: 'data:image/png;base64,AA', width: 4, height: 4 },
+      [{ id: 'a', kind: 'rect', color: '#fff"/><image id="pwn"/>', points: [[0, 0], [10, 10]] }],
+    )
+    expect(svg).not.toContain('<image id="pwn"')
+    expect(svg).toContain('stroke="#fff&quot;/&gt;&lt;image id=&quot;pwn&quot;/&gt;"')
   })
 
   it('inlines a vector layer that declares no viewBox', () => {

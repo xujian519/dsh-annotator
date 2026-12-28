@@ -33,7 +33,7 @@ import {
   type PDFPage,
   type PDFRef,
 } from 'pdf-lib'
-import type { AnnotationMark, FigurePoint } from '../../shared/annotation'
+import type { AnnotationMark, FigurePoint, MarkWidth } from '../../shared/annotation'
 
 /** One page's marks, and the transform that maps PDF user space to page units. */
 export interface PageAnnotateInput {
@@ -48,17 +48,27 @@ export interface PageAnnotateInput {
   readonly marks: readonly AnnotationMark[]
 }
 
-/** Stroke width of every mark, matching the overlay's own (`src/client/render.ts`). */
-const STROKE_WIDTH = 2.5
+/** Width class sizes, matching the overlay's own (`src/client/render.ts`). */
+const WIDTHS: Readonly<Record<MarkWidth, { readonly stroke: number; readonly text: number; readonly hl: number }>> = {
+  fine: { stroke: 2, text: 13, hl: 10 },
+  mid: { stroke: 3, text: 16, hl: 14 },
+  bold: { stroke: 4, text: 20, hl: 18 },
+}
 
-/** Arrow head length in page units, matching the overlay's own. */
-const ARROW_HEAD = 14
+/** Fill of a visual mask mark in page units' colour space. */
+const MASK_FILL = '#0f141b'
 
-/** Half-angle of the arrow head, in radians. */
-const ARROW_SPREAD = Math.PI / 7
+/** Opacity of a highlight appearance stream. */
+const HIGHLIGHT_OPACITY = 0.32
 
-/** Font size a text mark draws at, in page units. */
-const TEXT_FONT_SIZE = 16
+/** Half-angle of the arrow head, matching the overlay's own. */
+const ARROW_SPREAD = 0.5
+
+/** Arrow head base length, matching the overlay's own. */
+const ARROW_HEAD_BASE = 8.5
+
+/** Head growth per unit of stroke width, matching the overlay's own. */
+const ARROW_HEAD_SCALE = 1.7
 
 /** Control point ratio that turns four Bézier curves into an ellipse. */
 const ELLIPSE_KAPPA = 0.5522847498307936
@@ -157,6 +167,8 @@ interface PlacedMark {
   readonly points: readonly FigurePoint[]
   /** Stroke width in user-space units. */
   readonly width: number
+  /** Highlight stroke width in user-space units. */
+  readonly hlWidth: number
   /** Arrow head length in user-space units. */
   readonly head: number
   /** Text size in user-space units. */
@@ -171,11 +183,13 @@ interface PlacedMark {
  */
 function place(mark: AnnotationMark, transform: readonly number[]): PlacedMark {
   const scale = unitScale(transform)
+  const spec = WIDTHS[mark.w ?? 'mid']
   return {
     points: mark.points.map(point => toUserSpace(transform, point)),
-    width: STROKE_WIDTH / scale,
-    head: ARROW_HEAD / scale,
-    textSize: TEXT_FONT_SIZE / scale,
+    width: spec.stroke / scale,
+    hlWidth: spec.hl / scale,
+    head: (ARROW_HEAD_BASE + spec.stroke * ARROW_HEAD_SCALE) / scale,
+    textSize: spec.text / scale,
   }
 }
 
@@ -238,28 +252,69 @@ function layoutText(
   }
 }
 
+/** Whether an arrow bends through its third point. */
+function isBentArrow(mark: AnnotationMark): boolean {
+  return mark.kind === 'arrow' && mark.bend !== undefined && mark.points.length >= 3
+}
+
+/** Control point making a quadratic curve pass through the middle point. */
+function curveControl(p0: FigurePoint, mid: FigurePoint, p1: FigurePoint): FigurePoint {
+  return [2 * mid[0] - (p0[0] + p1[0]) / 2, 2 * mid[1] - (p0[1] + p1[1]) / 2]
+}
+
+/** Tail, tip, and bend point (when bent) of an arrow in user space. */
+interface ArrowFrame {
+  readonly tail: FigurePoint
+  readonly tip: FigurePoint
+  readonly middle: FigurePoint | undefined
+}
+
+/** Resolve an arrow's endpoints in user space. */
+function arrowFrame(mark: AnnotationMark, placed: PlacedMark): ArrowFrame | undefined {
+  const tail = placed.points[0]
+  const tip = placed.points[placed.points.length - 1]
+  if (tail === undefined || tip === undefined || placed.points.length < 2) return undefined
+  return { tail, tip, middle: isBentArrow(mark) ? placed.points[1] : undefined }
+}
+
+/** Direction the arrow head points in, matching the last shaft segment. */
+function arrowDirection(mark: AnnotationMark, frame: ArrowFrame): FigurePoint {
+  if (frame.middle !== undefined && mark.bend === 'curve') {
+    const control = curveControl(frame.tail, frame.middle, frame.tip)
+    return [frame.tip[0] - control[0], frame.tip[1] - control[1]]
+  }
+  if (frame.middle !== undefined) {
+    return [frame.tip[0] - frame.middle[0], frame.tip[1] - frame.middle[1]]
+  }
+  return [frame.tip[0] - frame.tail[0], frame.tip[1] - frame.tail[1]]
+}
+
 /**
- * The points one mark draws, including the head an arrow's appearance strokes.
+ * The points one mark draws, including the barbs an arrow's appearance strokes.
  *
- * An appearance is clipped to its own box, so the head belongs to the geometry the
- * box is measured from — a box around the shaft alone would cut the head off.
+ * An appearance is clipped to its own box, so the barbs belong to the geometry
+ * the box is measured from — a box around the shaft alone would cut them off.
  *
  * @param mark - the mark being drawn.
  * @param placed - the mark's geometry in user space.
  * @returns the points the appearance strokes.
  */
 function drawnPoints(mark: AnnotationMark, placed: PlacedMark): readonly FigurePoint[] {
-  const [first, second] = placed.points
-  if (mark.kind !== 'arrow' || first === undefined || second === undefined) return placed.points
-  const angle = Math.atan2(second[1] - first[1], second[0] - first[0])
+  if (mark.kind !== 'arrow') return placed.points
+  const frame = arrowFrame(mark, placed)
+  if (frame === undefined) return placed.points
+  const direction = arrowDirection(mark, frame)
+  const dx = direction[0] === 0 && direction[1] === 0 ? 1 : direction[0]
+  const dy = direction[0] === 0 && direction[1] === 0 ? 0 : direction[1]
+  const angle = Math.atan2(dy, dx)
   return [
     ...placed.points,
-    [second[0] - placed.head * Math.cos(angle + ARROW_SPREAD), second[1] - placed.head * Math.sin(angle + ARROW_SPREAD)],
-    [second[0] - placed.head * Math.cos(angle - ARROW_SPREAD), second[1] - placed.head * Math.sin(angle - ARROW_SPREAD)],
+    [frame.tip[0] - placed.head * Math.cos(angle + ARROW_SPREAD), frame.tip[1] - placed.head * Math.sin(angle + ARROW_SPREAD)],
+    [frame.tip[0] - placed.head * Math.cos(angle - ARROW_SPREAD), frame.tip[1] - placed.head * Math.sin(angle - ARROW_SPREAD)],
   ]
 }
 
-/** The appearance stream content of one stroked shape, in box-local coordinates. */
+/** The appearance stream content of one stroked or filled shape, in box-local coordinates. */
 function strokeContent(mark: AnnotationMark, placed: PlacedMark, rect: UserRect): string {
   const local = (point: FigurePoint): FigurePoint => [point[0] - rect.x, point[1] - rect.y]
   const [first, second] = placed.points
@@ -272,6 +327,23 @@ function strokeContent(mark: AnnotationMark, placed: PlacedMark, rect: UserRect)
         return `${num(x)} ${num(y)} ${index === 0 ? 'm' : 'l'}`
       })
       return `${stroke} ${path.join(' ')} S`
+    }
+    case 'highlight': {
+      const path = placed.points.map((point, index) => {
+        const [x, y] = local(point)
+        return `${num(x)} ${num(y)} ${index === 0 ? 'm' : 'l'}`
+      })
+      return `${color} ${num(placed.hlWidth)} w 1 J 1 j ${path.join(' ')} S`
+    }
+    case 'mask': {
+      if (first === undefined || second === undefined) return ''
+      const [x0, y0] = local(first)
+      const [x1, y1] = local(second)
+      const left = Math.min(x0, x1)
+      const bottom = Math.min(y0, y1)
+      const width = Math.max(Math.abs(x1 - x0), 0)
+      const height = Math.max(Math.abs(y1 - y0), 0)
+      return `${colorOperators(MASK_FILL, 'rg')} ${num(left)} ${num(bottom)} ${num(width)} ${num(height)} re f`
     }
     case 'rect': {
       if (first === undefined || second === undefined) return ''
@@ -303,16 +375,30 @@ function strokeContent(mark: AnnotationMark, placed: PlacedMark, rect: UserRect)
       return `${stroke} ${path.join(' ')} S`
     }
     case 'arrow': {
-      if (first === undefined || second === undefined) return ''
-      const tail = local(first)
-      const tip = local(second)
+      const frame = arrowFrame(mark, placed)
+      if (frame === undefined) return ''
+      const tail = local(frame.tail)
+      const tip = local(frame.tip)
+      let shaft: string
+      if (frame.middle !== undefined && mark.bend === 'curve') {
+        const control = curveControl(frame.tail, frame.middle, frame.tip)
+        const c1: FigurePoint = [frame.tail[0] + (2 / 3) * (control[0] - frame.tail[0]), frame.tail[1] + (2 / 3) * (control[1] - frame.tail[1])]
+        const c2: FigurePoint = [frame.tip[0] + (2 / 3) * (control[0] - frame.tip[0]), frame.tip[1] + (2 / 3) * (control[1] - frame.tip[1])]
+        const [a, b] = [local(c1), local(c2)]
+        shaft = `${num(tail[0])} ${num(tail[1])} m ${num(a[0])} ${num(a[1])} ${num(b[0])} ${num(b[1])} ${num(tip[0])} ${num(tip[1])} c`
+      } else if (frame.middle !== undefined) {
+        const middle = local(frame.middle)
+        shaft = `${num(tail[0])} ${num(tail[1])} m ${num(middle[0])} ${num(middle[1])} l ${num(tip[0])} ${num(tip[1])} l`
+      } else {
+        shaft = `${num(tail[0])} ${num(tail[1])} m ${num(tip[0])} ${num(tip[1])} l`
+      }
       // Every barb starts its own subpath: an `l` with no current point draws
       // nothing, and the operands it leaves behind would break the next operator.
-      const barbs = drawnPoints(mark, placed).slice(2).map(point => {
+      const barbs = drawnPoints(mark, placed).slice(-2).map(point => {
         const [x, y] = local(point)
         return `${num(x)} ${num(y)} m ${num(tip[0])} ${num(tip[1])} l`
       })
-      return `${stroke} ${num(tail[0])} ${num(tail[1])} m ${num(tip[0])} ${num(tip[1])} l S ${barbs.join(' ')} S`
+      return `${stroke} ${shaft} S ${barbs.join(' ')} S`
     }
     /* v8 ignore next 2 -- appearance asks a stroke mark for its content, never a note. */
     case 'text':
@@ -408,6 +494,7 @@ function appearance(
   } else {
     content = strokeContent(mark, placed, rect)
     if (content === '') return undefined
+    if (mark.kind === 'highlight') content = `q /GS0 gs ${content} Q`
   }
   const dictionary = PDFDict.withContext(context)
   dictionary.set(PDFName.of('Type'), PDFName.of('XObject'))
@@ -419,6 +506,15 @@ function appearance(
     const fonts = PDFDict.withContext(context)
     fonts.set(PDFName.of(FONT_NAME), font.ref)
     resources.set(PDFName.of('Font'), fonts)
+  }
+  if (mark.kind === 'highlight') {
+    const states = PDFDict.withContext(context)
+    const state = PDFDict.withContext(context)
+    state.set(PDFName.of('Type'), PDFName.of('ExtGState'))
+    state.set(PDFName.of('ca'), PDFNumber.of(HIGHLIGHT_OPACITY))
+    state.set(PDFName.of('CA'), PDFNumber.of(HIGHLIGHT_OPACITY))
+    states.set(PDFName.of('GS0'), state)
+    resources.set(PDFName.of('ExtGState'), states)
   }
   dictionary.set(PDFName.of('Resources'), resources)
   return context.register(PDFRawStream.of(dictionary, new TextEncoder().encode(content)))
@@ -452,7 +548,7 @@ function annotation(
 ): PDFDict {
   const placed = place(mark, transform)
   const strokeKind = mark.kind !== 'text'
-  const padding = strokeKind ? placed.width * 2 : 0
+  const padding = mark.kind === 'highlight' ? placed.hlWidth : strokeKind ? placed.width * 2 : 0
   const anchor = mark.points[0]
   if (anchor === undefined || placed.points[0] === undefined) {
     throw new Error('an annotation mark needs at least one coordinate pair')
@@ -468,13 +564,14 @@ function annotation(
   const note = (mark.text ?? '').trim()
   if (note !== '') dictionary.set(PDFName.of('Contents'), contentString(note))
   if (strokeKind) {
-    dictionary.set(PDFName.of('C'), numbers(context, colorChannels(mark.color)))
+    dictionary.set(PDFName.of('C'), numbers(context, colorChannels(mark.kind === 'mask' ? MASK_FILL : mark.color)))
     const border = PDFDict.withContext(context)
-    border.set(PDFName.of('W'), PDFNumber.of(placed.width))
+    border.set(PDFName.of('W'), PDFNumber.of(mark.kind === 'highlight' ? placed.hlWidth : placed.width))
     border.set(PDFName.of('S'), PDFName.of('S'))
     dictionary.set(PDFName.of('BS'), border)
   }
-  if (mark.kind === 'pen') {
+  const inkKind = mark.kind === 'pen' || mark.kind === 'highlight' || isBentArrow(mark)
+  if (inkKind) {
     const inkList = PDFArray.withContext(context)
     const path = PDFArray.withContext(context)
     for (const point of placed.points) {
@@ -484,7 +581,7 @@ function annotation(
     inkList.push(path)
     dictionary.set(PDFName.of('InkList'), inkList)
   }
-  if (mark.kind === 'arrow') {
+  if (mark.kind === 'arrow' && !isBentArrow(mark)) {
     // A half-drawn arrow is still an arrow: it gets the line it has, and the
     // appearance of one with no head is simply not drawn.
     const [tail, tip] = placed.points
@@ -513,11 +610,18 @@ function annotation(
 /** The annotation subtype one mark kind is written as. */
 function annotationSubtype(mark: AnnotationMark): string {
   switch (mark.kind) {
-    case 'pen': return 'Ink'
-    case 'rect': return 'Square'
-    case 'ellipse': return 'Circle'
-    case 'arrow': return 'Line'
-    case 'text': return 'FreeText'
+    case 'pen':
+    case 'highlight':
+      return 'Ink'
+    case 'rect':
+    case 'mask':
+      return 'Square'
+    case 'ellipse':
+      return 'Circle'
+    case 'arrow':
+      return isBentArrow(mark) ? 'Ink' : 'Line'
+    case 'text':
+      return 'FreeText'
   }
 }
 

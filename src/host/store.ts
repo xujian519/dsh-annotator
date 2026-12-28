@@ -15,18 +15,23 @@ import {
   ANCHOR_KINDS,
   ANNOTATION_VERSION,
   ANNOTATION_VERSION_V2,
+  ARROW_BENDS,
   MARK_INTENTS,
   MARK_STATUSES,
+  MARK_WIDTHS,
+  isMarkColor,
   type AnchorDiagnostics,
   type AnchorKind,
   type AnnotationDocument,
   type AnnotationMark,
+  type ArrowBend,
   type FigureBox,
   type FigurePoint,
   type MarkAnchor,
   type MarkIntent,
   type MarkKind,
   type MarkStatus,
+  type MarkWidth,
   type RenderedFigureFacts,
 } from '../shared/annotation'
 import {
@@ -64,7 +69,7 @@ export const MAX_DIAGNOSTIC_ITEMS = 16
 export const MAX_DIAGNOSTIC_CHARS = 120
 
 /** Kinds a mark may declare. */
-const MARK_KINDS: readonly MarkKind[] = ['arrow', 'rect', 'ellipse', 'pen', 'text']
+const MARK_KINDS: readonly MarkKind[] = ['arrow', 'rect', 'ellipse', 'pen', 'text', 'highlight', 'mask']
 
 /** Content hash of one file. */
 export async function fileDigest(path: string): Promise<string> {
@@ -209,6 +214,7 @@ function readMark(value: unknown, index: number, figure: { readonly width?: numb
   }
   if (typeof raw['id'] !== 'string' || raw['id'] === '') throw new Error(`annotation mark ${index} needs an id`)
   if (typeof raw['color'] !== 'string') throw new Error(`annotation mark ${index} needs a color`)
+  if (!isMarkColor(raw['color'])) throw new Error(`annotation mark ${index} color must be a hex color`)
   const points = raw['points']
   if (!Array.isArray(points) || points.length === 0 || !points.every(isPoint)) {
     throw new Error(`annotation mark ${index} needs at least one coordinate pair`)
@@ -234,6 +240,23 @@ function readMark(value: unknown, index: number, figure: { readonly width?: numb
   if (sentAt !== undefined && typeof sentAt !== 'string') {
     throw new Error(`annotation mark ${index} sentAt must be a string`)
   }
+  const w = raw['w']
+  if (w !== undefined && (typeof w !== 'string' || !(MARK_WIDTHS as readonly string[]).includes(w))) {
+    throw new Error(`annotation mark ${index} has unknown width ${JSON.stringify(w)}`)
+  }
+  const bend = raw['bend']
+  if (bend !== undefined) {
+    if (typeof bend !== 'string' || !(ARROW_BENDS as readonly string[]).includes(bend)) {
+      throw new Error(`annotation mark ${index} has unknown bend ${JSON.stringify(bend)}`)
+    }
+    if (kind !== 'arrow' || points.length !== 3) {
+      throw new Error(`annotation mark ${index} bend requires an arrow with three points`)
+    }
+  }
+  const auto = raw['auto']
+  if (auto !== undefined && typeof auto !== 'boolean') {
+    throw new Error(`annotation mark ${index} auto must be a boolean`)
+  }
   return {
     id: raw['id'],
     kind: kind as MarkKind,
@@ -246,6 +269,9 @@ function readMark(value: unknown, index: number, figure: { readonly width?: numb
     ...(intent === undefined ? {} : { intent: intent as MarkIntent }),
     ...(status === undefined ? {} : { status: status as MarkStatus }),
     ...(sentAt === undefined ? {} : { sentAt }),
+    ...(w === undefined ? {} : { w: w as MarkWidth }),
+    ...(bend === undefined ? {} : { bend: bend as ArrowBend }),
+    ...(auto === undefined ? {} : { auto }),
   }
 }
 

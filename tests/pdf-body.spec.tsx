@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnnotationDocument, AnnotationMark } from '../src/shared/annotation'
 import type { AnnotatorBodyProps } from '../src/client/AnnotatorBody'
 import type { DocumentSeat, PagedAnnotationInput, PageImage } from '../src/client/document-seat'
+import type { DraftRead } from '../src/client/draft-storage'
 import type { PdfBodyProps } from '../src/client/pdf/PdfBody'
 import { PdfBody } from '../src/client/pdf/pdf'
 import { zh } from '../src/client/locales'
@@ -86,6 +87,15 @@ const seatState = vi.hoisted(() => ({
   }[],
 }))
 
+/** What the draft seat was asked to do, and what it answers. */
+const draftState = vi.hoisted(() => ({
+  reads: [] as { readonly address: string; readonly sha256: string }[],
+  writes: [] as { readonly address: string; readonly sha256: string; readonly marks: readonly AnnotationMark[]; readonly summary: string; readonly page?: number }[],
+  clears: [] as string[],
+  result: null as DraftRead | null,
+  writeResult: true,
+}))
+
 /** The seat the entry half would inject. */
 function stubSeat(): DocumentSeat {
   return {
@@ -103,6 +113,17 @@ function stubSeat(): DocumentSeat {
       if (seatState.sendFails !== null) throw seatState.sendFails
       seatState.sends.push({ input, images, bytes })
       return [...seatState.warnings, ...(saved.reviewPath === null ? [] : [])]
+    },
+    drafts: {
+      read: (address, sha256) => {
+        draftState.reads.push({ address, sha256 })
+        return draftState.result ?? { state: 'none' }
+      },
+      write: (address, sha256, marks, summary, page) => {
+        draftState.writes.push({ address, sha256, marks, summary, ...(page === undefined ? {} : { page }) })
+        return draftState.writeResult
+      },
+      clear: (address) => { draftState.clears.push(address) },
     },
   }
 }
@@ -253,6 +274,11 @@ beforeEach(() => {
   seatState.loads = []
   seatState.saves = []
   seatState.sends = []
+  draftState.reads = []
+  draftState.writes = []
+  draftState.clears = []
+  draftState.result = null
+  draftState.writeResult = true
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => paneWidth })
   class StubResizeObserver {
     /**
@@ -972,5 +998,172 @@ describe('lifetime', () => {
     await click(button(host, zh.save))
     expect(seatState.saves).toEqual([])
     expect(host.textContent).toContain(zh.notReady)
+  })
+})
+
+
+/** Let a debounced draft write fire and settle. */
+async function waitForDebounce(ms: number): Promise<void> {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) })
+}
+
+describe('the outward preview data', () => {
+  it('hands the page body the whole document with every page stamped on its marks', async () => {
+    const { host } = await mount()
+    await edit([mark('m1', 1)])
+    await click(button(host, zh.nextPage))
+    await edit([mark('m2', 2)])
+    const review = currentProps().reviewDocument
+    expect(review).toMatchObject({
+      path: '/w/report.pdf',
+      sha256: 'a'.repeat(64),
+      mediaType: 'application/pdf',
+      page: 2,
+      pageCount: 3,
+    })
+    expect(review?.marks).toEqual([mark('m1', 1), mark('m2', 2)])
+  })
+})
+
+describe('document drafts', () => {
+  const ADDRESS = '/w/report.pdf'
+
+  it('restores a matching draft, its summary and the page it was left on', async () => {
+    draftState.result = {
+      state: 'match',
+      draft: {
+        v: 1,
+        sha256: 'a'.repeat(64),
+        marks: [mark('d1', 2)],
+        summary: '草稿总体',
+        page: 2,
+        savedAt: '2026-12-28T00:00:00.000Z',
+      },
+    }
+    const { host } = await mount()
+    expect(draftState.reads).toEqual([{ address: ADDRESS, sha256: 'a'.repeat(64) }])
+    expect(host.textContent).toContain(copy('draftRestored', { count: 1 }))
+    expect(currentProps().summary).toBe('草稿总体')
+    expect(surfaces.some(props => props.draft?.marks.some(entry => entry.id === 'd1') ?? false)).toBe(true)
+    expect(runtime.rendered.some(entry => entry.page === 2)).toBe(true)
+  })
+
+  it('restores a summary-only draft without any marks', async () => {
+    draftState.result = {
+      state: 'match',
+      draft: {
+        v: 1,
+        sha256: 'a'.repeat(64),
+        marks: [],
+        summary: '只有总结',
+        savedAt: '2026-12-28T00:00:00.000Z',
+      },
+    }
+    await mount()
+    expect(currentProps().summary).toBe('只有总结')
+    expect(currentProps().draft?.marks).toEqual([])
+  })
+
+  it('reports an empty draft without changing the page', async () => {
+    draftState.result = {
+      state: 'match',
+      draft: {
+        v: 1,
+        sha256: 'a'.repeat(64),
+        marks: [],
+        summary: '',
+        savedAt: '2026-12-28T00:00:00.000Z',
+      },
+    }
+    const { host } = await mount()
+    expect(host.textContent).toContain(copy('draftRestored', { count: 0 }))
+    expect(currentProps().summary).toBe('')
+  })
+
+  it('reports a stale draft without restoring it', async () => {
+    draftState.result = { state: 'stale' }
+    const { host } = await mount()
+    expect(host.textContent).toContain(zh.draftStale)
+    expect(currentProps().draft?.marks).toEqual([])
+  })
+
+  it('writes the whole document draft after edits settle and clears it on save', async () => {
+    const { host } = await mount()
+    await edit([mark('m1', 1)])
+    await waitForDebounce(160)
+    expect(draftState.writes).toHaveLength(1)
+    expect(draftState.writes[0]).toMatchObject({
+      address: ADDRESS,
+      sha256: 'a'.repeat(64),
+      summary: '',
+      page: 1,
+      marks: [expect.objectContaining({ id: 'm1', page: 1 })],
+    })
+    await click(button(host, zh.save))
+    expect(draftState.clears).toContain(ADDRESS)
+  })
+
+  it('warns once when the draft seat refuses writes and keeps editing', async () => {
+    draftState.writeResult = false
+    const { host } = await mount()
+    await edit([mark('m1', 1)])
+    await waitForDebounce(160)
+    expect(host.textContent).toContain(zh.draftUnavailable)
+    await edit([mark('m1', 1), mark('m2', 1)])
+    await waitForDebounce(160)
+    expect(draftState.writes).toHaveLength(2)
+    expect(host.textContent).toContain(zh.draftUnavailable)
+  })
+
+  it('restores a matching draft over a saved sidecar and keeps its baseline', async () => {
+    seatState.loaded = {
+      path: '/w/report.pdf',
+      mediaType: 'application/pdf',
+      sha256: 'a'.repeat(64),
+      annotation: {
+        version: 1,
+        figure: { address: 'a', path: '/w/report.pdf', mediaType: 'application/pdf', sha256: 'a'.repeat(64), pageCount: 3 },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        marks: [mark('saved1', 1)],
+        summary: '已保存',
+      },
+    }
+    draftState.result = {
+      state: 'match',
+      draft: {
+        v: 1,
+        sha256: 'a'.repeat(64),
+        marks: [mark('saved1', 1), mark('d1', 2)],
+        summary: '草稿总体',
+        page: 2,
+        savedAt: '2026-12-28T00:00:00.000Z',
+      },
+    }
+    const { host } = await mount()
+    expect(host.textContent).toContain(copy('draftRestored', { count: 2 }))
+    expect(currentProps().summary).toBe('草稿总体')
+    expect(surfaces.some(props => props.draft?.marks.some(entry => entry.id === 'd1') ?? false)).toBe(true)
+    expect(draftState.clears).not.toContain(ADDRESS)
+    expect(runtime.rendered.some(entry => entry.page === 2)).toBe(true)
+  })
+
+  it('clamps a restored draft page to the document instead of rendering a missing page', async () => {
+    draftState.result = {
+      state: 'match',
+      draft: {
+        v: 1,
+        sha256: 'a'.repeat(64),
+        marks: [mark('d1', 1)],
+        summary: '',
+        page: 99,
+        savedAt: '2026-12-28T00:00:00.000Z',
+      },
+    }
+    const { host } = await mount()
+    expect(runtime.rendered.every(entry => entry.page >= 1 && entry.page <= 3)).toBe(true)
+    expect(runtime.rendered.some(entry => entry.page === 99)).toBe(false)
+    expect(host.textContent).toContain('3 / 3')
+    expect(host.textContent).not.toContain(zh.pdfOpenFailed)
   })
 })

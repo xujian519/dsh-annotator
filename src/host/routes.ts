@@ -71,7 +71,7 @@ async function resolveTarget(
   }
   let absolute: string
   if (parsed.scope === 'absolute' || isAbsolute(parsed.path)) {
-    absolute = parsed.path
+    absolute = resolve(parsed.path)
   } else {
     const cwd = await deps.sessionCwd(parsed.sessionId)
     if (cwd === undefined) {

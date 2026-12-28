@@ -123,6 +123,21 @@ async function appearanceContent(bytes: Uint8Array, page: number, index: number)
   return new TextDecoder().decode(form.getContents())
 }
 
+/** Appearance stream resources of one annotation, as a dictionary. */
+async function appearanceResources(bytes: Uint8Array, page: number, index: number): Promise<PDFDict> {
+  const document_ = await PDFDocument.load(bytes)
+  const annots = defined(document_.getPage(page - 1).node.Annots())
+  const entry = document_.context.lookup(annots.get(index))
+  if (!(entry instanceof PDFDict)) throw new Error('no annotation')
+  const streams = document_.context.lookup(defined(entry.get(PDFName.of('AP'))))
+  if (!(streams instanceof PDFDict)) throw new Error('no appearance')
+  const form = document_.context.lookup(defined(streams.get(PDFName.of('N'))))
+  if (!(form instanceof PDFRawStream)) throw new Error('no appearance stream')
+  const resources = document_.context.lookup(defined(form.dict.get(PDFName.of('Resources'))))
+  if (!(resources instanceof PDFDict)) throw new Error('no resources')
+  return resources
+}
+
 /** The stroke width an annotation declares. */
 function borderWidth(document_: PDFDocument, entry: PDFDict): number {
   const border = document_.context.lookup(defined(entry.get(PDFName.of('BS'))))
@@ -158,7 +173,7 @@ describe('writing marks into a document', () => {
     expect(read[1]).toMatchObject({ contents: 'box note', appearance: true })
     expect(read[3]?.inkList).toEqual([60, 92, 120, 142, 200, 102])
     expect(defined(read[3]).color?.map(channel => Math.round(channel * 255))).toEqual([47, 158, 68])
-    expect(defined(read[0]).width).toBeCloseTo(2.5, 3)
+    expect(defined(read[0]).width).toBeCloseTo(3, 3)
   })
 
   it('places the marks where the user drew them, in page units', async () => {
@@ -167,7 +182,7 @@ describe('writing marks into a document', () => {
     // Display (100,200) → (300,260) on a 792-unit-tall page is user (100,592) → (300,532).
     expect(read[0]?.line).toEqual([100, 592, 300, 532])
     // The rectangle's own box, the two corners it was drawn between.
-    expect(read[1]?.rect).toEqual([75, 287, 285, 397])
+    expect(read[1]?.rect).toEqual([74, 286, 286, 398])
     // A note's box grows to the right of its anchor and above it: "Latin note"
     // is ten characters wide at 16 units, plus a little padding.
     const note = defined(read[4])
@@ -186,6 +201,67 @@ describe('writing marks into a document', () => {
     expect(read[5]?.contents).toBe('中文批注')
     const cjk = defined(read[5]).rect
     expect(defined(cjk[2]) - defined(cjk[0])).toBeCloseTo(72, 3)
+  })
+
+  it('writes highlights, masks and bent arrows with their own subtypes, ink lists and appearance', async () => {
+    const v3: AnnotationMark[] = [
+      { id: 'hl', kind: 'highlight', color: '#eab308', points: [[50, 100], [150, 100], [250, 100]], w: 'bold', page: 1 },
+      { id: 'mk', kind: 'mask', color: '#e5484d', points: [[300, 220], [360, 200]], page: 1 },
+      { id: 'poly', kind: 'arrow', bend: 'poly', color: '#2563eb', points: [[100, 300], [200, 350], [300, 300]], page: 1 },
+      { id: 'curve', kind: 'arrow', bend: 'curve', color: '#2563eb', points: [[100, 400], [200, 450], [300, 400]], w: 'fine', page: 1 },
+      { id: 'still', kind: 'arrow', color: '#000', points: [[400, 400], [400, 400]], page: 1 },
+    ]
+    const annotated = await annotatePdf(await sourceBytes(), [{ page: 1, transform: FLAT, marks: v3 }])
+    const read = await readAnnotations(annotated, 1)
+    expect(read.map(annotation => annotation.subtype)).toEqual(['Ink', 'Square', 'Ink', 'Ink', 'Line'])
+    // Bold highlight: 18-unit marker stroke, listed as ink, drawn under an opacity state.
+    expect(read[0]?.width).toBeCloseTo(18, 3)
+    expect(read[0]?.inkList).toEqual([50, 692, 150, 692, 250, 692])
+    const highlight = await appearanceContent(annotated, 1, 0)
+    expect(highlight.startsWith('q /GS0 gs ')).toBe(true)
+    expect(highlight.endsWith(' Q')).toBe(true)
+    expect(highlight).toContain('18 w')
+    const resources = await appearanceResources(annotated, 1, 0)
+    const document_ = await PDFDocument.load(annotated)
+    const states = document_.context.lookup(defined(resources.get(PDFName.of('ExtGState'))))
+    if (!(states instanceof PDFDict)) throw new Error('no graphics states')
+    const state = document_.context.lookup(defined(states.get(PDFName.of('GS0'))))
+    if (!(state instanceof PDFDict)) throw new Error('no highlight state')
+    expect(Number(defined(state.get(PDFName.of('ca'))).toString())).toBeCloseTo(0.32, 3)
+    expect(Number(defined(state.get(PDFName.of('CA'))).toString())).toBeCloseTo(0.32, 3)
+    // Mask: a solid block filled with the mask colour, not the mark's own colour.
+    expect(read[1]?.color?.map(channel => Math.round(channel * 255))).toEqual([15, 20, 27])
+    expect(read[1]?.inkList).toBeUndefined()
+    expect(await appearanceContent(annotated, 1, 1)).toMatch(/^0\.06 0\.08 0\.11 rg 6 6 60 20 re f$/u)
+    // Bent arrows are ink annotations with no /L or /LE; the curve uses a cubic shaft.
+    expect(read[2]?.inkList).toEqual([100, 492, 200, 442, 300, 492])
+    expect(read[2]?.line).toBeUndefined()
+    const poly = await appearanceContent(annotated, 1, 2)
+    expect(poly).toMatch(/ m /u)
+    expect(poly).toMatch(/ l /u)
+    expect(read[3]?.inkList).toEqual([100, 392, 200, 342, 300, 392])
+    const curve = await appearanceContent(annotated, 1, 3)
+    expect(curve).toContain(' c')
+    // Fine stroke makes a shorter head than the default.
+    expect(read[4]?.line).toEqual([400, 392, 400, 392])
+  })
+
+  it('leaves half-drawn rects, masks and arrows without appearance, and ignores a bend with too few points', async () => {
+    const half: AnnotationMark[] = [
+      { id: 'rect1', kind: 'rect', color: '#000', points: [[20, 20]], page: 1 },
+      { id: 'mask1', kind: 'mask', color: '#000', points: [[10, 10]], page: 1 },
+      { id: 'arrow1', kind: 'arrow', color: '#000', points: [[30, 30]], page: 1 },
+      { id: 'bend2', kind: 'arrow', bend: 'curve', color: '#000', points: [[40, 40], [50, 50]], page: 1 },
+    ]
+    const annotated = await annotatePdf(await sourceBytes(), [{ page: 1, transform: FLAT, marks: half }])
+    const read = await readAnnotations(annotated, 1)
+    expect(read.map(annotation => annotation.subtype)).toEqual(['Square', 'Square', 'Line', 'Line'])
+    expect(read[0]?.appearance).toBe(false)
+    expect(read[1]?.appearance).toBe(false)
+    expect(read[2]?.appearance).toBe(false)
+    expect(read[3]?.appearance).toBe(true)
+    expect(read[3]?.line).toEqual([40, 752, 50, 742])
+    expect(read[3]?.inkList).toBeUndefined()
   })
 
   it('keeps the document itself, its pages, and any annotation it already carried', async () => {
@@ -372,7 +448,7 @@ describe('a real parser sees the annotations', () => {
     expect(defined(first[3]).inkLists).toHaveLength(1)
     expect(Array.from(defined(defined(first[3]).inkLists)[0] ?? []))
       .toEqual([60, 92, 120, 142, 200, 102])
-    expect(defined(first[1]).rect).toEqual([75, 287, 285, 397])
+    expect(defined(first[1]).rect).toEqual([74, 286, 286, 398])
     expect(defined(first[4]).hasAppearance).toBe(true)
     expect(defined(first[5]).hasAppearance).toBe(false)
     const second = await parsedAnnotations(document_, 2)
