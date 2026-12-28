@@ -22,7 +22,8 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { defineConfig, type UserConfig } from 'tsdown'
 
-const PACKAGE_NAME = 'dsh-annotator'
+/** Must equal package.json `name`: the shell matches client module ids to the installed package. */
+const PACKAGE_NAME = '@xujian519/dsh-annotator'
 
 /** Module-table specifiers the shell shares; everything else is inlined. */
 const CLIENT_EXTERNALS = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client']

@@ -1,8 +1,30 @@
 {
-  "name": "dsh-annotator",
+  "name": "@xujian519/dsh-annotator",
   "version": "0.1.0",
-  "private": true,
   "description": "DeepSeek Harness 插件：在右侧栏文档预览里对图片、SVG、PDF、HTML、Office 文档直接画标注，标注可保存并填入当前会话",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xujian519/dsh-annotator.git"
+  },
+  "homepage": "https://github.com/xujian519/dsh-annotator#readme",
+  "bugs": {
+    "url": "https://github.com/xujian519/dsh-annotator/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "annotation",
+    "document-preview",
+    "pdf-annotation",
+    "image-annotation",
+    "svg-annotation",
+    "patent-figures"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
@@ -17,7 +39,8 @@
   "files": [
     "lib",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
@@ -56,6 +79,7 @@
   },
   "scripts": {
     "prepare": "lefthook install",
+    "prepack": "pnpm run build",
     "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc --noEmit -p tsconfig.json && tsdown",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "oxlint . --type-aware --deny-warnings --ignore-pattern 'tests/gates/fixtures/**'",

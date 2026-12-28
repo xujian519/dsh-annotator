@@ -74,14 +74,14 @@ cat > "${DSH_HOME}/profiles/${PROFILE}/package.json" <<EOF
   "name": "dsh-profile-${PROFILE}",
   "private": true,
   "dependencies": {
-    "dsh-annotator": "link:${REPO_ROOT}"
+    "@xujian519/dsh-annotator": "link:${REPO_ROOT}"
   },
   "dsh": {
     "profile": {
       "bundles": [
         "@deepseek-ai/dsh-base",
         "@deepseek-ai/dsh-web-app",
-        "dsh-annotator"
+        "@xujian519/dsh-annotator"
       ]
     }
   }
