@@ -45,8 +45,10 @@ export interface AnnotatorInjected {
  * neither reads nor writes the sidecar: its owner does, once, for the whole file.
  */
 export interface PageSurface {
-  /** PNG data URL of the page. */
-  readonly dataUrl: string
+  /** 1-based page number; present for multi-page documents. */
+  readonly page?: number | undefined
+  /** PNG data URL of the page; absent while the page is still a placeholder. */
+  readonly dataUrl?: string | undefined
   /** Page width in page units. */
   readonly width: number
   /** Page height in page units. */
@@ -81,6 +83,14 @@ export interface AnnotatorBodyProps {
   readonly content?: BodyContent | undefined
   /** The page a paged renderer put on screen, when this body annotates one page. */
   readonly page?: PageSurface | undefined
+  /** The whole document's pages, stacked vertically; a page without `dataUrl` is a placeholder. */
+  readonly pages?: readonly PageSurface[] | undefined
+  /** Page an owner asks the body to scroll to; the body reports the page in view. */
+  readonly requestedPage?: number | undefined
+  /** Reports the pages currently near the viewport, and the shared display scale. */
+  readonly onVisiblePages?: ((pages: readonly number[], scale: number) => void) | undefined
+  /** Reports which page is in view as the reader scrolls. */
+  readonly onPageChange?: ((page: number) => void) | undefined
   /** Document-wide facts for the outward review preview, when an owner holds them. */
   readonly reviewDocument?: ReviewDocument | undefined
   /** Marks this surface had before it mounted; a saved document still wins over them. */
@@ -93,8 +103,8 @@ export interface AnnotatorBodyProps {
   readonly onSummaryChange?: ((summary: string) => void) | undefined
   /** Reserves the next document-wide mark number, when an owner spans pages. */
   readonly nextMarkNo?: (() => number) | undefined
-  /** Anchors one finished page mark to the page's text layer, when the owner has one. */
-  readonly pageAnchor?: ((mark: AnnotationMark) => MarkAnchor | undefined) | undefined
+  /** Anchors one finished page mark to that page's text layer, when the owner has one. */
+  readonly pageAnchor?: ((page: number, mark: AnnotationMark) => MarkAnchor | undefined) | undefined
   /** Viewing or annotating, when an owner keeps the choice across its surfaces. */
   readonly mode?: 'view' | 'annotate' | undefined
   /** Reports every change of that choice. */

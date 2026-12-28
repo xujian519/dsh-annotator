@@ -125,6 +125,7 @@ export function composerPlacement(
  * @param stage - the scrolling stage holding the overlay.
  * @param wrap - the canvas wrapper the bubble is positioned inside.
  * @param figureSize - measured figure size, or null until the figure is ready.
+ * @param page - 1-based page of a stacked document; absent for a single surface.
  * @returns placement in wrapper pixels.
  */
 export function composerPlacementFor(
@@ -132,12 +133,15 @@ export function composerPlacementFor(
   stage: HTMLElement | null,
   wrap: HTMLElement | null,
   figureSize: { readonly width: number; readonly height: number } | null,
+  page?: number,
 ): ComposerPlacement {
   const wrapSize = wrap === null ? { width: 0, height: 0 } : { width: wrap.clientWidth, height: wrap.clientHeight }
   const fallbackWidth = Math.max(COMPOSER_MIN_WIDTH, Math.min(COMPOSER_MAX_WIDTH, wrapSize.width - WRAP_MARGIN * 2))
   const fallback: ComposerPlacement = { left: WRAP_MARGIN, top: WRAP_MARGIN, width: fallbackWidth }
   if (mark === null || stage === null || wrap === null || figureSize === null) return fallback
-  const overlay = stage.querySelector('svg.da-overlay')
+  const overlay = page === undefined
+    ? stage.querySelector('svg.da-overlay')
+    : stage.querySelector(`[data-da-page="${page}"] svg.da-overlay`)
   if (overlay === null) return fallback
   const overlayRect = overlay.getBoundingClientRect()
   const wrapRect = wrap.getBoundingClientRect()

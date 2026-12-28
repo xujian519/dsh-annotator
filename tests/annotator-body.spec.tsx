@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AnnotationDocument, MarkAnchor } from '../src/shared/annotation'
+import type { AnnotationDocument, AnnotationMark, MarkAnchor } from '../src/shared/annotation'
 import { ANNOTATION_VERSION } from '../src/shared/annotation'
 import { AnnotatorBody, type AnnotatorBodyProps, type PageSurface, type SurfaceDraft } from '../src/client/AnnotatorBody'
 import { en, zh } from '../src/client/locales'
@@ -260,6 +260,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
   if (Object.hasOwn(HTMLElement.prototype, 'clientWidth')) delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth
+  if (Object.hasOwn(HTMLElement.prototype, 'clientHeight')) delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
 })
 
 describe('addresses', () => {
@@ -1942,11 +1943,218 @@ describe('the outward review sheet', () => {
       draft: { marks: [{ id: 'p1', kind: 'rect', color: '#16a34a', points: [[5, 5], [30, 30]], no: 1, intent: 'fix', status: 'open' }] },
     })
     await click(button(document.body, zh.reviewSheet))
-    const dialog = defined(document.querySelector('[role="dialog"]'))
+    const dialog = defined([...document.querySelectorAll('[role="dialog"]')].find(element => element.getAttribute('aria-label') === '对外产物预览'))
     expect(dialog.querySelector('.da-sh-sub')?.textContent).toBe('/w/report.pdf · 第 2 页 / 共 3 页')
     expect(dialog.querySelector('.da-sheet-meta')?.textContent).toContain('标注 2 条')
     expect(dialog.querySelector('.da-sp-cap')?.textContent).toContain('本页标注 1 条')
     expect(dialog.querySelectorAll('.da-sl-item')).toHaveLength(2)
+  })
+})
+
+
+describe('a stacked document', () => {
+  const DOC_ADDRESS = 'dsh-resource://file/session/s1/report.pdf'
+  const P1 = 'data:image/png;base64,cDE='
+  const P2 = 'data:image/png;base64,cDI='
+  const P3 = 'data:image/png;base64,cDM='
+  const page = (pageNumber: number, dataUrl?: string): PageSurface =>
+    dataUrl === undefined ? { page: pageNumber, width: 300, height: 400 } : { page: pageNumber, dataUrl, width: 300, height: 400 }
+  const mark = (id: string, text: string, pageNumber?: number): AnnotationMark => ({
+    id, kind: 'rect', color: '#2f9e44', points: [[10, 10], [40, 40]], text, no: 1, intent: 'fix', status: 'open',
+    ...(pageNumber === undefined ? {} : { page: pageNumber }),
+  })
+
+  function setStageHeight(height: number): void {
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => height })
+  }
+
+  it('stacks every page, shows placeholders until rasters arrive, and stamps new marks with their page', async () => {
+    const anchors: number[] = []
+    const drafts: SurfaceDraft[] = []
+    const report = (draft: SurfaceDraft): void => { drafts.push(draft) }
+    mounted = await mountBody({
+      pages: [{ width: 300, height: 400, dataUrl: P1 }, page(2), page(3, P3)],
+      resourceAddress: DOC_ADDRESS,
+      draft: { marks: [mark('free', '第一页'), mark('second', '第二页', 2)] },
+      onDraftChange: report,
+      pageAnchor: (pageNumber) => { anchors.push(pageNumber); return undefined },
+    }, { stageWidth: 324 })
+    const slots = [...document.querySelectorAll('.da-page-slot')]
+    expect(slots.map(slot => slot.getAttribute('data-da-page'))).toEqual(['1', '2', '3'])
+    expect(slots.map(slot => slot.getAttribute('style'))).toEqual([
+      expect.stringContaining('top: 12px'),
+      expect.stringContaining('top: 428px'),
+      expect.stringContaining('top: 844px'),
+    ])
+    expect(document.querySelectorAll('.da-page-slot img.da-figure')).toHaveLength(2)
+    expect(document.querySelectorAll('.da-page-placeholder')).toHaveLength(1)
+    expect(document.querySelectorAll('svg.da-overlay')).toHaveLength(3)
+    expect([...document.querySelectorAll('svg.da-overlay')].map(overlay => overlay.querySelectorAll('g').length > 0)).toEqual([true, true, false])
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.color))
+    await click(defined(document.querySelector('.da-auto-row')))
+    await click(button(document.body, zh.color))
+    const overlay = defined(slots[1]?.querySelector('svg.da-overlay')) as SVGSVGElement
+    stubRect(overlay, { left: 0, top: 0, width: 300, height: 400 })
+    for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 100, 100], ['pointerup', 100, 100]] as const) {
+      await act(async () => { overlay.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })) })
+    }
+    const drawn = defined(drafts[drafts.length - 1]).marks.find(entry => entry.kind === 'arrow')
+    expect(drawn?.page).toBe(2)
+    expect(anchors).toEqual([2])
+  })
+
+  it('keeps the legacy single surface path, including an explicit page number', async () => {
+    stubFetch()
+    mounted = await mountBody({ page: { page: 2, dataUrl: P2, width: 300, height: 400 }, resourceAddress: DOC_ADDRESS })
+    expect(document.querySelectorAll('.da-page-slot')).toHaveLength(0)
+    expect(defined(document.querySelector('img.da-figure')).getAttribute('src')).toBe(P2)
+  })
+
+  it('renders an empty page list without a surface or a review entry', async () => {
+    stubFetch()
+    mounted = await mountBody({ pages: [], resourceAddress: DOC_ADDRESS, requestedPage: 1 }, { stageWidth: 324 })
+    expect(document.querySelectorAll('.da-page-slot')).toHaveLength(0)
+    expect(defined(document.querySelector('.da-pages')).getAttribute('style')).toContain('height: 0px')
+    expect(maybeButton(document.body, zh.reviewSheet)).toBeUndefined()
+  })
+
+  it('reports the visible range and current page as the stage scrolls, throttled to a frame', async () => {
+    setStageHeight(200)
+    const visible: number[][] = []
+    const scales: number[] = []
+    const changed: number[] = []
+    mounted = await mountBody({
+      pages: [page(1, P1), page(2, P2), page(3, P3)],
+      resourceAddress: DOC_ADDRESS,
+      onVisiblePages: (pages, scale) => { visible.push([...pages]); scales.push(scale) },
+      onPageChange: (pageNumber) => { changed.push(pageNumber) },
+    }, { stageWidth: 324 })
+    expect(visible).toEqual([[1, 2]])
+    expect(scales).toEqual([1])
+    expect(changed).toEqual([])
+    const stage = defined(document.querySelector('.da-stage'))
+    stage.scrollTop = 1244
+    await act(async () => {
+      stage.dispatchEvent(new Event('scroll'))
+      stage.dispatchEvent(new Event('scroll'))
+      await new Promise(resolve => { setTimeout(resolve, 32) })
+    })
+    expect(visible).toEqual([[1, 2], [2, 3]])
+    expect(changed).toEqual([3])
+    await click(defined(document.querySelector('.da-pill-btn[aria-label="' + zh.zoomIn + '"]')))
+    expect(scales[scales.length - 1]).toBeGreaterThan(1)
+    expect(visible[visible.length - 1]).toEqual([2, 3])
+  })
+
+  it('cancels a pending viewport frame when unmounted', async () => {
+    mounted = await mountBody({ pages: [page(1, P1), page(2, P2)], resourceAddress: DOC_ADDRESS }, { stageWidth: 324 })
+    const stage = defined(document.querySelector('.da-stage'))
+    await act(async () => { stage.dispatchEvent(new Event('scroll')) })
+    await act(async () => { mounted?.root.unmount() })
+    mounted = undefined
+  })
+
+  it('follows the owner page request, ignores repeats, and clamps to the document', async () => {
+    setStageHeight(200)
+    const changed: number[] = []
+    const pages = [page(1, P1), page(2, P2), page(3, P3)]
+    const report = (pageNumber: number): void => { changed.push(pageNumber) }
+    const scrollport = vi.fn()
+    mounted = await mountBody({ pages, resourceAddress: DOC_ADDRESS, requestedPage: 2, onPageChange: report, scrollportRef: scrollport }, { stageWidth: 324 })
+    const stage = defined(document.querySelector('.da-stage'))
+    expect(stage.scrollTop).toBe(428)
+    expect(changed).toEqual([])
+    stage.scrollTop = 0
+    await act(async () => {
+      mounted?.root.render(<AnnotatorBody pages={pages.map(entry => ({ ...entry }))} resourceAddress={DOC_ADDRESS} requestedPage={2} onPageChange={report} scrollportRef={scrollport} />)
+    })
+    expect(stage.scrollTop).toBe(0)
+    await act(async () => {
+      mounted?.root.render(<AnnotatorBody pages={pages} resourceAddress={DOC_ADDRESS} requestedPage={1} onPageChange={report} scrollportRef={scrollport} />)
+    })
+    expect(stage.scrollTop).toBe(0)
+    expect(changed).toEqual([1])
+    await act(async () => {
+      mounted?.root.render(<AnnotatorBody pages={pages} resourceAddress={DOC_ADDRESS} requestedPage={99} onPageChange={report} scrollportRef={scrollport} />)
+    })
+    expect(stage.scrollTop).toBe(844)
+    expect(changed).toEqual([1, 3])
+  })
+
+  it('keeps the first page at the top when the owner requests it', async () => {
+    setStageHeight(200)
+    mounted = await mountBody({ pages: [page(1, P1), page(2, P2)], resourceAddress: DOC_ADDRESS, requestedPage: 1 }, { stageWidth: 324 })
+    expect(defined(document.querySelector('.da-stage')).scrollTop).toBe(0)
+  })
+
+  it('does nothing for a requested page that is not in the document', async () => {
+    mounted = await mountBody({
+      pages: [page(1, P1), page(3, P3)],
+      resourceAddress: DOC_ADDRESS,
+      requestedPage: 2,
+    }, { stageWidth: 324 })
+    expect(defined(document.querySelector('.da-stage')).scrollTop).toBe(0)
+  })
+
+  it('adopts marks handed back by the owner without looping on its own report', async () => {
+    const drafts: SurfaceDraft[] = []
+    const report = (draft: SurfaceDraft): void => { drafts.push(draft) }
+    const pages = [page(1, P1)]
+    const first = mark('one', '自有')
+    mounted = await mountBody({ pages, resourceAddress: DOC_ADDRESS, draft: { marks: [first] }, onDraftChange: report }, { stageWidth: 324 })
+    expect(defined(drafts[drafts.length - 1]).marks).toHaveLength(1)
+    await act(async () => {
+      mounted?.root.render(<AnnotatorBody pages={pages} resourceAddress={DOC_ADDRESS} onDraftChange={report} />)
+    })
+    expect(defined(document.querySelector('svg.da-overlay')).querySelectorAll('g').length).toBeGreaterThan(0)
+    const own = defined(drafts[drafts.length - 1]).marks
+    const count = drafts.length
+    await act(async () => {
+      mounted?.root.render(<AnnotatorBody pages={pages} resourceAddress={DOC_ADDRESS} draft={{ marks: own }} onDraftChange={report} />)
+    })
+    expect(drafts).toHaveLength(count)
+    await act(async () => {
+      mounted?.root.render(<AnnotatorBody pages={[page(1, P1), page(2, P2)]} resourceAddress={DOC_ADDRESS} draft={{ marks: [mark('two', '外部'), mark('three', '第二页', 2)] }} onDraftChange={report} />)
+    })
+    expect(document.querySelectorAll('svg.da-overlay').length).toBe(2)
+    expect(defined(drafts[drafts.length - 1]).marks.map(entry => entry.text)).toEqual(['外部', '第二页'])
+  })
+
+  it('places the composer and the review preview on the selected or visible page', async () => {
+    setStageHeight(400)
+    const marks = [mark('first', '第一页'), mark('second', '第二页', 2), mark('third', '第三页', 3)]
+    mounted = await mountBody({
+      pages: [page(1, P1), page(2, P2), page(3, P3)],
+      resourceAddress: DOC_ADDRESS,
+      requestedPage: 2,
+      draft: { marks },
+      reviewDocument: {
+        path: '/w/report.pdf', sha256: 'b'.repeat(64), mediaType: 'application/pdf',
+        page: 1, pageCount: 3, marks,
+      },
+    }, { stageWidth: 324 })
+    const slots = [...document.querySelectorAll('.da-page-slot')]
+    for (const [index, slot] of slots.entries()) {
+      const overlay = defined(slot.querySelector('svg.da-overlay'))
+      stubRect(overlay, { left: index === 1 ? 100 : 0, top: index === 1 ? 100 : 0, width: 300, height: 400 })
+    }
+    await click(button(document.body, zh.annotate))
+    const item = (text: string): Element => {
+      const found = [...document.querySelectorAll('.da-mark-text')].find(element => element.textContent?.includes(text))
+      return defined(found)
+    }
+    await click(item('第二页'))
+    expect(defined(document.querySelector('.da-composer')).getAttribute('style')).toContain('top: 124px')
+    await click(item('第一页'))
+    expect(defined(document.querySelector('.da-composer')).getAttribute('style')).toContain('top: 124px')
+    await click(item('第三页'))
+    expect(defined(document.querySelector('.da-composer')).getAttribute('style')).toContain('top: 24px')
+    await click(button(document.body, zh.reviewSheet))
+    const dialog = defined([...document.querySelectorAll('[role="dialog"]')].find(element => element.getAttribute('aria-label') === '对外产物预览'))
+    expect(dialog.querySelector('.da-sh-sub')?.textContent).toBe('/w/report.pdf · 第 2 页 / 共 3 页')
+    expect(dialog.querySelector('.da-sp-cap')?.textContent).toContain('本页标注 1 条')
+    expect(dialog.querySelectorAll('.da-sl-item')).toHaveLength(3)
   })
 })
 
