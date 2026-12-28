@@ -56,6 +56,7 @@ Run the built-in scenarios (all create their own unique fixtures):
 - `smoke` — draws one arrow on `smoke.png`, saves, asserts sidecar + annotated PNG + clean console.
 - `v3-live.py` — full v3 SVG journey (7 kinds, 7 colors/auto intent color, 3 widths, select move/resize/bend/Shift-curve, draft reload recovery, review-sheet two tabs, save, send, badge pop + reduced-motion, clean console) and writes `artifacts/verify/<run-id>/live/result.json`.
 - `acceptance.py` — final multi-format journey across PNG, SVG, PDF, HTML and Office docx (3 marks each, sidecar, annotated PNG/PDF, native PDF annots, HTML only sidecar, review native names, sent status, persisted chat message, clean console) and writes `artifacts/verify/<run-id>/acceptance/result.json`.
+- `continuous.py` — continuous-scroll journey on a 20-page PDF and a 3-page DOCX (stacked slots, wheel scroll across pages, page indicator and prev/next, marks on pages 1 and 5 with text-layer anchor, zoom, cross-page undo/redo, draft reload on page 5, review preview, sidecar page/coordinates, annotated PDF, send persistence, clean console) and writes `artifacts/verify/<run-id>/continuous/result.json`.
 
 ## Evidence
 
@@ -84,6 +85,7 @@ Never kills by process name; only the PID in `/tmp/va-<run-id>/dsh.pid`. Deletes
 - `scripts/v3-live.py <run-id>` — v3 SVG full journey driver.
 - `scripts/acceptance.py <run-id>` — multi-format final acceptance driver (PNG/SVG/PDF/HTML/Office).
 - `scripts/perf.py <run-id> --file <workspace-relative-file> [--runs 5] [--out perf.json]` — open-to-ready timings + long tasks.
+- `scripts/continuous-perf.py <run-id> --file <workspace-relative-file> [--runs 5] [--out file]` — 20-page PDF open-to-ready median, rAF scroll frame p95/max, and long tasks (fails above 100 ms long task or 33 ms frame p95).
 - `scripts/perf-v3.py --meta <meta.json> --role baseline|current --out <file>` — v3 interaction probes (pen/handle/move drag p95 + rAF slow frames + long tasks, badge roundtrip, shortcut/review modal open, draft restore increment and sync setItem count). Run `--role baseline` against the trunk instance first; never invent baseline numbers.
 - `scripts/cleanup.sh <run-id>` — teardown preserving evidence.
 

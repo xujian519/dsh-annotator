@@ -66,6 +66,13 @@ describe('the annotator stylesheet', () => {
     expect(STYLES).toMatch(/\.da-handle\{[^}]*transition:/)
     expect(STYLES).toMatch(/@media \(prefers-reduced-motion: reduce\)\{[^}]*animation:none/)
   })
+  it('stacks continuous pages with centered slots and placeholder boxes', () => {
+    expect(STYLES).toMatch(/\.da-pages\{[^}]*position:relative/)
+    expect(STYLES).toMatch(/\.da-page-slot\{[^}]*position:absolute/)
+    expect(STYLES).toMatch(/\.da-page-slot>\.da-surface\{[^}]*margin:0/)
+    expect(STYLES).toMatch(/\.da-page-placeholder\{[^}]*width:100%[^}]*height:100%/)
+  })
+
   it('gives the wait for the first page a box that holds the pane’s frame', () => {
     // The page slot is sized like the body's own column: without it the pane
     // collapses to a line of text until the page arrives.

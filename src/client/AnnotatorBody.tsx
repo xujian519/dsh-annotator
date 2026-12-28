@@ -17,7 +17,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
-import { resolveTranslate, type AnnotatorBodyProps, type TranslateVars } from './annotator-contract'
+import { resolveTranslate, type AnnotatorBodyProps, type PageSurface, type TranslateVars } from './annotator-contract'
 import { parseFileAddress } from '../shared/address'
 import type { AnnotationDocument, AnnotationMark, FigureBox, MarkAnchor, MarkIntent, MarkWidth, SummaryLocale } from '../shared/annotation'
 import {
@@ -43,6 +43,7 @@ import { Icon, type IconName } from './icons'
 import { paneTier, type PaneTier } from './layout-tier'
 import { NAMESPACE } from './locales'
 import { boxPoints, composerPlacementFor } from './mark-geometry'
+import { fitScale, layoutPages, pageAtViewport, visiblePages, type PageBox } from './page-layout'
 import { svgAnchorAt } from './element-pick'
 import { deliverAnnotation } from './session'
 import { ensureStyles } from './styles'
@@ -217,6 +218,15 @@ type LoadedFigure =
     readonly document: string
   }
 
+type NormalizedPage = PageSurface & { readonly page: number }
+
+function clampPageNumber(pages: readonly NormalizedPage[], wanted: number): number {
+  if (pages.length === 0) return 1
+  const first = pages[0] as NormalizedPage
+  const last = pages[pages.length - 1] as NormalizedPage
+  return Math.min(last.page, Math.max(first.page, wanted))
+}
+
 /**
  * Render one figure with its annotation layer.
  * @param props - document content, addressed resource, locale seat, and session delivery face.
@@ -252,8 +262,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
    * back over wherever the reader has scrolled to since. That is a page jumping
    * under the pointer while it is being annotated.
    */
+  const [stageElement, setStageElement] = useState<HTMLDivElement | null>(null)
   const attachStage = useCallback((element: HTMLDivElement | null): void => {
     stageRef.current = element
+    if (element !== null) setStageElement(element)
     props.scrollportRef?.(element)
   }, [props.scrollportRef])
 
@@ -267,12 +279,23 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
    * The surface being annotated: the page a paged renderer supplied, else the
    * file's own figure. One value either way, so everything below reads one shape.
    */
-  const surface = props.page
+  const multiPage = props.pages !== undefined
+  const pageSurfaces = useMemo<readonly NormalizedPage[] | undefined>(() => {
+    if (props.pages !== undefined) {
+      return props.pages.map((page, index) => ({ ...page, page: page.page ?? index + 1 }))
+    }
+    if (props.page !== undefined) return [{ ...props.page, page: props.page.page ?? 1 }]
+    return undefined
+  }, [props.page, props.pages])
+  const pageList = pageSurfaces ?? []
+  const surface = pageSurfaces?.[0]
   /** Whether this body annotates one page of a document its owner persists. */
-  const isPage = surface !== undefined
-  const figure: LoadedFigure | null = surface === undefined
-    ? fileFigure
-    : { kind: 'raster', objectUrl: surface.dataUrl, dataUrl: surface.dataUrl }
+  const isPage = pageSurfaces !== undefined
+  const figure: LoadedFigure | null = multiPage
+    ? null
+    : surface === undefined
+      ? fileFigure
+      : { kind: 'raster', objectUrl: surface.dataUrl as string, dataUrl: surface.dataUrl as string }
   const rasterSize = surface === undefined
     ? fileRasterSize
     : { width: surface.width, height: surface.height }
@@ -292,6 +315,18 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const [widthKey, setWidthKey] = useState<MarkWidth>('mid')
   const [autoColor, setAutoColor] = useState(true)
   const [marks, setMarks] = useState<AnnotationMark[]>(() => normalizeMarks(props.draft?.marks ?? []))
+  const marksRef = useRef<AnnotationMark[]>(marks)
+  marksRef.current = marks
+  const draftSyncedRef = useRef(false)
+  const [visiblePage, setVisiblePage] = useState<number>(() => {
+    if (!multiPage) return 1
+    const first = pageList[0]
+    if (first === undefined) return 1
+    return clampPageNumber(pageList, props.requestedPage ?? first.page)
+  })
+  const currentSurface = multiPage
+    ? pageList.find(page => page.page === visiblePage) ?? pageList[0]
+    : surface
   /** Signature of the last saved state; edits differing from it are an unsaved draft. */
   const [savedSnapshot, setSavedSnapshot] = useState(() => draftSignature([], ''))
   const draftWarnedRef = useRef(false)
@@ -335,6 +370,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const data = props.content?.kind === 'bytes' ? props.content.data : undefined
 
   const layer = useMemo((): FigureLayer | null => {
+    if (isPage) {
+      if (currentSurface === undefined || currentSurface.dataUrl === undefined) return null
+      return { kind: 'raster', dataUrl: currentSurface.dataUrl, width: currentSurface.width, height: currentSurface.height }
+    }
     if (figure === null) return null
     if (figure.kind === 'svg') {
       return {
@@ -351,7 +390,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     // A raster has no size until the browser has decoded it.
     if (rasterSize === null) return null
     return { kind: 'raster', dataUrl: figure.dataUrl, width: rasterSize.width, height: rasterSize.height }
-  }, [figure, rasterSize])
+  }, [currentSurface, figure, isPage, rasterSize])
 
   /**
    * The surface's measurable size; null until its content and dimensions are both
@@ -359,11 +398,12 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
    * reports how tall its content is, and until it does the surface has no height.
    */
   const size = useMemo((): { readonly width: number; readonly height: number } | null => {
+    if (isPage) return currentSurface === undefined ? null : { width: currentSurface.width, height: currentSurface.height }
     if (figure === null) return null
     if (figure.kind === 'svg') return { width: figure.width, height: figure.height }
     if (figure.kind === 'html') return { width: figure.width, height: htmlHeight }
     return rasterSize
-  }, [figure, htmlHeight, rasterSize])
+  }, [currentSurface, figure, htmlHeight, isPage, rasterSize])
 
   /** Document facts for the read-only outward preview; a page body gets them from its owner. */
   const reviewDocument = props.reviewDocument ?? (loaded === null ? null : {
@@ -531,12 +571,80 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     return () => { observer.disconnect() }
   }, [])
 
-  const scale = useMemo(() => {
-    if (size === null) return 1
-    if (zoom !== 'fit') return zoom
-    if (fitWidth <= 0) return 1
-    return Math.min(1.5, Math.max(0.05, fitWidth / size.width))
-  }, [zoom, fitWidth, size])
+  const pageBoxes = useMemo<readonly PageBox[]>(
+    () => pageSurfaces === undefined ? [] : pageSurfaces.map(page => ({ page: page.page, width: page.width, height: page.height })),
+    [pageSurfaces],
+  )
+  const fitBoxes = useMemo<readonly PageBox[]>(
+    () => isPage ? pageBoxes : size === null ? [] : [{ page: 1, width: size.width, height: size.height }],
+    [isPage, pageBoxes, size],
+  )
+  const scale = useMemo(() => fitScale(zoom, fitWidth, fitBoxes), [fitBoxes, fitWidth, zoom])
+  const layout = useMemo(() => layoutPages(pageBoxes, scale), [pageBoxes, scale])
+
+  const visiblePageRef = useRef(visiblePage)
+  visiblePageRef.current = visiblePage
+  const reportedPageRef = useRef<number | null>(null)
+  const lastVisibleKeyRef = useRef('')
+  const rafRef = useRef<number | null>(null)
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+  const scaleRef = useRef(scale)
+  scaleRef.current = scale
+
+  const syncViewport = useCallback((stage: HTMLDivElement): void => {
+    const { slots } = layoutRef.current
+    const shown = visiblePages(slots, stage.scrollTop, stage.clientHeight)
+    const currentScale = scaleRef.current
+    const key = `${shown.join(',')}@${currentScale}`
+    if (lastVisibleKeyRef.current !== key) {
+      lastVisibleKeyRef.current = key
+      props.onVisiblePages?.(shown, currentScale)
+    }
+    const nextPage = pageAtViewport(slots, stage.scrollTop, stage.clientHeight)
+    if (nextPage !== visiblePageRef.current) {
+      visiblePageRef.current = nextPage
+      reportedPageRef.current = nextPage
+      setVisiblePage(nextPage)
+      props.onPageChange?.(nextPage)
+    }
+  }, [props.onPageChange, props.onVisiblePages])
+
+  useEffect(() => {
+    if (!multiPage) return
+    const requested = props.requestedPage
+    if (requested === undefined) return
+    const target = clampPageNumber(pageList, requested)
+    if (reportedPageRef.current === target) return
+    if (stageElement === null) return
+    const slot = layoutRef.current.slots.find(entry => entry.page === target)
+    if (slot === undefined) return
+    const firstPage = pageList[0] as NormalizedPage
+    reportedPageRef.current = target
+    stageElement.scrollTop = target === firstPage.page ? 0 : slot.top
+    syncViewport(stageElement)
+  }, [layout, multiPage, pageList, props.requestedPage, stageElement, syncViewport])
+
+  useEffect(() => {
+    if (!multiPage || stageElement === null) return
+    syncViewport(stageElement)
+  }, [layout, multiPage, scale, stageElement, syncViewport])
+
+  useEffect(() => () => {
+    if (rafRef.current === null) return
+    cancelAnimationFrame(rafRef.current)
+    rafRef.current = null
+  }, [])
+
+  const handleScroll = useCallback((event: { readonly currentTarget: HTMLDivElement }): void => {
+    if (selectedId !== null) setPlacementVersion(version => version + 1)
+    if (!multiPage || rafRef.current !== null) return
+    const stage = event.currentTarget
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null
+      syncViewport(stage)
+    })
+  }, [multiPage, selectedId, syncViewport])
 
   const activeMarks = useMemo(() => marks.filter(mark => markStatus(mark) !== 'resolved'), [marks])
   const hasDiagnostics = useMemo(() => marks.some(mark => mark.anchor?.diagnostics !== undefined), [marks])
@@ -736,6 +844,16 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
    */
   useEffect(() => { props.onDraftChange?.({ marks }) }, [marks, props.onDraftChange])
 
+  useEffect(() => {
+    if (!draftSyncedRef.current) {
+      draftSyncedRef.current = true
+      return
+    }
+    const incoming = props.draft?.marks
+    if (incoming === undefined || incoming === marksRef.current) return
+    setMarks(normalizeMarks(incoming))
+  }, [props.draft?.marks])
+
   // Persist unsaved edits as a draft once they settle, and remove the draft when
   // the edits match the saved state or storage refuses writes. A page surface is
   // owned by its document, which keeps one draft for the whole file.
@@ -925,7 +1043,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   // --- render ---------------------------------------------------------------
 
   if (mediaType === undefined) return <p className="da-hint">{t('unsupported')}</p>
-  if (data === undefined && surface === undefined) return <p className="da-hint">{t(mediaType === 'text/html' ? 'htmlLoading' : 'loading')}</p>
+  if (data === undefined && !isPage) return <p className="da-hint">{t(mediaType === 'text/html' ? 'htmlLoading' : 'loading')}</p>
   if (figureError !== null) return <p className="da-hint" role="alert">{figureError}</p>
 
   /** Name what one figure point landed on, for a surface that holds its own elements. */
@@ -947,7 +1065,14 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const figureStyle: CSSProperties = size === null
     ? {}
     : { width: size.width, height: size.height, transform: `scale(${scale})`, transformOrigin: 'top left' }
-  const placement = composerPlacementFor(selected, stageRef.current, canvasWrapRef.current, size)
+  const visibleMarks = multiPage ? marks.filter(mark => (mark.page ?? 1) === visiblePage) : marks
+  const selectedPage = selected?.page ?? visiblePage
+  const selectedSurface = multiPage
+    ? pageList.find(page => page.page === selectedPage) ?? pageList[0]
+    : currentSurface
+  const selectedSize = selectedSurface === undefined ? null : { width: selectedSurface.width, height: selectedSurface.height }
+  const placement = composerPlacementFor(selected, stageRef.current, canvasWrapRef.current, selectedSize,
+    multiPage ? selectedPage : undefined)
 
   const tools = toolsFor(mediaType)
   const tinyCore = tinyCoreTools(mediaType)
@@ -1051,10 +1176,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
               path: reviewDocument.path,
               sha256: reviewDocument.sha256,
               mediaType: reviewDocument.mediaType,
-              page: reviewDocument.page,
+              page: multiPage ? visiblePage : reviewDocument.page,
               pageCount: reviewDocument.pageCount,
               marks: reviewDocument.marks,
-              previewMarks: marks,
+              previewMarks: visibleMarks,
               layer,
               width: size.width,
               height: size.height,
@@ -1340,8 +1465,47 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
 
       <div className="da-main">
         <div className="da-canvas" ref={canvasWrapRef}>
-          <div className="da-stage" ref={attachStage}
-            onScroll={() => { if (selectedId !== null) setPlacementVersion(version => version + 1) }}>
+          <div className="da-stage" ref={attachStage} onScroll={handleScroll}>
+            {multiPage ? (
+              <div className="da-pages" style={{ height: layout.totalHeight }}>
+                {layout.slots.map(slot => {
+                  const pageSurface = pageList.find(page => page.page === slot.page) as NormalizedPage
+                  const pageMarks = marks.filter(mark => (mark.page ?? 1) === pageSurface.page)
+                  const pageAnchor = props.pageAnchor
+                  return (
+                    <div key={slot.page} className="da-page-slot" data-da-page={pageSurface.page}
+                      style={{ position: 'absolute', top: slot.top, left: '50%', width: slot.width, height: slot.height, transform: 'translateX(-50%)' }}>
+                      <div className="da-surface" style={{ width: slot.width, height: slot.height, margin: 0 }}>
+                        <div style={{ width: pageSurface.width, height: pageSurface.height, position: 'relative', transform: `scale(${scale})`, transformOrigin: 'top left' }}>
+                          {pageSurface.dataUrl === undefined ? (
+                            <div className="da-page-placeholder" style={{ width: pageSurface.width, height: pageSurface.height }} />
+                          ) : (
+                            <img className="da-figure" src={pageSurface.dataUrl} width={pageSurface.width} height={pageSurface.height} alt="" />
+                          )}
+                          <Canvas
+                            width={pageSurface.width}
+                            height={pageSurface.height}
+                            marks={pageMarks}
+                            tool={mode === 'annotate' ? tool : 'select'}
+                            color={autoColor ? INTENT_COLOR.fix : color}
+                            markWidth={widthKey}
+                            containerRef={figureHostRef}
+                            anchoring={false}
+                            selectedId={selectedId}
+                            hoveredId={hoveredId}
+                            anchorForMark={pageAnchor === undefined ? undefined : (mark) => pageAnchor(pageSurface.page, mark)}
+                            onSelect={setSelectedId}
+                            onAdd={(mark) => { addMark({ ...mark, page: pageSurface.page }) }}
+                            onRemove={removeMark}
+                            onEdit={editMark}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
             <div className="da-surface" style={surfaceStyle}>
               <div style={{ ...figureStyle, position: 'relative' }}>
                 {figure?.kind === 'svg' ? (
@@ -1399,7 +1563,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
                     selectedId={selectedId}
                     hoveredId={hoveredId}
                     pickHover={pickHover}
-                    anchorForMark={props.pageAnchor}
+                    anchorForMark={props.pageAnchor === undefined ? undefined : (mark) => props.pageAnchor?.(1, mark)}
                     onSelect={setSelectedId}
                     onAdd={addMark}
                     onRemove={removeMark}
@@ -1408,6 +1572,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
                 )}
               </div>
             </div>
+            )}
           </div>
 
           <div className="da-canvas-pill" role="group" aria-label={t('fitWidth')}>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** The lazy boundary: the chunk is fetched on demand, and copy resolves before it does. */
-import { act, type ReactNode } from 'react'
+import { act, useEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnnotatorBodyProps } from '../src/client/AnnotatorBody'
@@ -21,9 +21,9 @@ vi.mock('../src/client/pdf/runtime', () => ({
 }))
 
 /** The annotator double the chunk receives through its props. */
-/** The annotator double the chunk receives through its props. */
 function StubBody(props: AnnotatorBodyProps): ReactNode {
-  return <span>{`stub page ${String(props.page?.dataUrl ?? 'none')}`}</span>
+  useEffect(() => { props.onVisiblePages?.([1], 1) }, [props.onVisiblePages])
+  return <span>{`stub pages ${props.pages?.map(page => page.dataUrl ?? 'none').join(',') ?? 'none'}`}</span>
 }
 
 /** Record the measure callback the body registers, then fire it. */
@@ -109,7 +109,7 @@ describe('the lazy PDF body', () => {
     const { host } = renderSync({ localeId: 'zh' })
     expect(host.textContent).toContain(zh.pdfRendering)
     await settle()
-    expect(host.textContent).toContain('stub page data:image/png;base64,p1')
+    expect(host.textContent).toContain('stub pages data:image/png;base64,p1')
   })
 
   it('uses the bound translator when the shell supplies one', async () => {

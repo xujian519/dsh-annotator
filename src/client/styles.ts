@@ -83,6 +83,10 @@ export const STYLES = `
 .da-canvas{position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0}
 .da-stage{position:relative;flex:1 1 auto;overflow:auto;scrollbar-gutter:stable;min-height:0;background:var(--dsw-alias-bg-document-preview,transparent)}
 .da-surface{position:relative;margin:12px auto;transform-origin:top left;box-shadow:var(--dsw-elevation-prominent,none)}
+.da-pages{position:relative;width:100%;min-height:100%}
+.da-page-slot{position:absolute;left:50%;transform:translateX(-50%)}
+.da-page-slot>.da-surface{margin:0}
+.da-page-placeholder{display:block;width:100%;height:100%;box-sizing:border-box;background:var(--dsw-alias-bg-layer-2,transparent);border:0.5px dashed var(--dsw-alias-border-l3,currentColor)}
 .da-figure{display:block;user-select:none;-webkit-user-drag:none}
 .da-html{display:block;border:0;background:#fff;pointer-events:none}
 .da-overlay{position:absolute;inset:0;touch-action:none}
