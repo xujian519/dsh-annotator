@@ -2,7 +2,7 @@
 
 在会话里打开文档后，插件为 `svg/png/jpg/jpeg/gif/webp/bmp/ico`、`pdf`、`html/htm` 与 `doc/docx/ppt/pptx` 提供默认预览；查看器下拉里仍可切回内置查看器。
 
-![在真实 DSH 预览器中打开 PDF、画箭头与圈选并保存标注](../assets/screenshot.png)
+![在真实 DSH 预览器中打开 PDF、画箭头与圈选并保存标注](assets/screenshot.png)
 
 ## 基本流程
 
