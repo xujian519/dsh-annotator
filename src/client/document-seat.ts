@@ -13,6 +13,7 @@
  */
 import { ANNOTATION_VERSION, type AnnotationDocument, type AnnotationMark, type RenderedFigureFacts, type SummaryLocale } from '../shared/annotation'
 import { composeReviewSvg, rasterizePng, reviewScale } from './export'
+import { clearDraft, createDraft, localDraftStorage, readDraft, writeDraft, type DraftRead } from './draft-storage'
 import { loadAnnotation, saveAnnotation } from './host-api'
 import { deliverAnnotation, type DeliveredPageImage, type FileUploadLike, type SessionsLike } from './session'
 
@@ -64,6 +65,32 @@ export interface SavedPaths {
   readonly reviewPath: string | null
 }
 
+/** Local draft storage, carried across the chunk boundary with the rest of the seat. */
+export interface DraftSeat {
+  /**
+   * Read the document's draft and judge it against the current file hash.
+   * @param address - the document's file address.
+   * @param sha256 - current SHA-256 of the file.
+   * @returns what storage held and whether it still applies.
+   */
+  read(address: string, sha256: string): DraftRead
+  /**
+   * Persist the document's unsaved edits.
+   * @param address - the document's file address.
+   * @param sha256 - SHA-256 of the file the edits were drawn on.
+   * @param marks - every mark of the document.
+   * @param summary - the overall note.
+   * @param page - last page on screen, when paged.
+   * @returns whether the write succeeded.
+   */
+  write(address: string, sha256: string, marks: readonly AnnotationMark[], summary: string, page?: number): boolean
+  /**
+   * Remove the document's draft.
+   * @param address - the document's file address.
+   */
+  clear(address: string): void
+}
+
 /** What the entry half does for one paged-document body. */
 export interface DocumentSeat {
   /**
@@ -104,6 +131,8 @@ export interface DocumentSeat {
     pageImages: readonly PageImage[],
     annotatedPdf: Uint8Array,
   ): Promise<readonly string[]>
+  /** Unsaved-edit drafts, kept in the browser's local storage. */
+  readonly drafts: DraftSeat
 }
 
 /**
@@ -167,6 +196,12 @@ export function createDocumentSeat(options: DocumentSeatOptions): DocumentSeat {
         annotatedPdf,
         locale: options.locale,
       })
+    },
+    drafts: {
+      read: (address, sha256) => readDraft(address, sha256, localDraftStorage()),
+      write: (address, sha256, marks, summary, page) =>
+        writeDraft(address, createDraft(sha256, marks, summary, page), localDraftStorage()),
+      clear: (address) => { clearDraft(address, localDraftStorage()) },
     },
   }
 }

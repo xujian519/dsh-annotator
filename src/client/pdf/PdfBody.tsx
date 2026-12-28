@@ -188,6 +188,11 @@ function allMarks(marks: MarksByPage): AnnotationMark[] {
   return markedPages(marks).flatMap(entry => entry.marks.map(mark => ({ ...mark, page: entry.page })))
 }
 
+/** Signature of the document's marks and note, for telling unsaved edits from the saved state. */
+function draftSnapshot(marks: readonly AnnotationMark[], summary: string): string {
+  return JSON.stringify([summary, marks])
+}
+
 /**
  * Render one PDF, one page at a time, annotating it as a whole document.
  * @param props - document content, addressed resource, copy, and the injected seats.
@@ -206,6 +211,9 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   const [error, setError] = useState<string | null>(null)
   const [figure, setFigure] = useState<FigureFacts | null>(null)
   const [marks, setMarks] = useState<MarksByPage>(new Map())
+  /** Signature of the last saved state; edits differing from it are an unsaved draft. */
+  const [savedSnapshot, setSavedSnapshot] = useState(() => draftSnapshot([], ''))
+  const draftWarnedRef = useRef(false)
   const [revision, setRevision] = useState(0)
   const nextNoRef = useRef(1)
   const nextMarkNo = useCallback((): number => {
@@ -222,6 +230,8 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   const [busy, setBusy] = useState<'saving' | 'sending' | null>(null)
   const [status, setStatus] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null)
   const pageCount = pdf === null ? 0 : pdf.pageCount
+  /** The page actually shown: a restored draft's page is clamped once the document opens. */
+  const currentPage = pdf === null ? requested : Math.min(Math.max(requested, 1), Math.max(pageCount, 1))
   /** The pane width a raster is asked for: one step, whatever the drag did inside it. */
   const renderWidth = Math.ceil(paneWidth / RENDER_WIDTH_STEP) * RENDER_WIDTH_STEP
 
@@ -281,20 +291,44 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
         if (controller.signal.aborted) return
         setFigure({ path: loaded.path, mediaType: loaded.mediaType, sha256: loaded.sha256 })
         const saved = loaded.annotation
-        if (saved === null) return
-        const normalized = normalizeDocumentMarks(saved.marks)
-        nextNoRef.current = normalized.nextNo
-        setMarks(groupByPage(normalized.marks))
-        setSummary(saved.summary ?? '')
-        // A document that already carries marks opens ready to edit them.
-        if (saved.marks.length > 0) setMode('annotate')
-        setCreatedAt(saved.createdAt)
-        setStale(saved.figure.sha256 !== loaded.sha256)
-        const previous = saved.figure.rendered
-        const current = renderedRef.current
-        if (previous !== undefined && current !== undefined
-          && (previous.generation !== current.generation || previous.sha256 !== current.sha256)) {
-          setRenderStale(true)
+        const drafts = seatRef.current.drafts
+        const outcome = drafts.read(loaded.path, loaded.sha256)
+        if (saved === null) {
+          setSavedSnapshot(draftSnapshot([], ''))
+        } else {
+          const normalized = normalizeDocumentMarks(saved.marks)
+          nextNoRef.current = normalized.nextNo
+          const grouped = groupByPage(normalized.marks)
+          const savedSummary = saved.summary ?? ''
+          setMarks(grouped)
+          setSummary(savedSummary)
+          setSavedSnapshot(draftSnapshot(allMarks(grouped), savedSummary))
+          // A document that already carries marks opens ready to edit them.
+          if (saved.marks.length > 0) setMode('annotate')
+          setCreatedAt(saved.createdAt)
+          setStale(saved.figure.sha256 !== loaded.sha256)
+          const previous = saved.figure.rendered
+          const current = renderedRef.current
+          if (previous !== undefined && current !== undefined
+            && (previous.generation !== current.generation || previous.sha256 !== current.sha256)) {
+            setRenderStale(true)
+          }
+        }
+        if (outcome.state === 'match') {
+          // The draft is the full document state; restore it over the saved
+          // baseline so unsaved work survives a reload even with a sidecar.
+          const draft = outcome.draft
+          const restored = normalizeDocumentMarks(draft.marks)
+          nextNoRef.current = restored.nextNo
+          setMarks(groupByPage(restored.marks))
+          setSummary(draft.summary)
+          if (draft.marks.length > 0 || draft.summary !== '') setMode('annotate')
+          if (draft.page !== undefined) setRequested(draft.page)
+          setStatus({ tone: 'ok', text: translateRef.current('draftRestored', { count: draft.marks.length }) })
+          return
+        }
+        if (outcome.state === 'stale') {
+          setStatus({ tone: 'info', text: translateRef.current('draftStale') })
         }
       } catch (cause) {
         if (controller.signal.aborted) return
@@ -329,20 +363,20 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
     void (async () => {
       try {
         const [rendered, text] = await Promise.all([
-          renderPage(pdf, requested, renderWidth),
-          pdf.text(requested).catch(() => [] as readonly PdfTextSpan[]),
+          renderPage(pdf, currentPage, renderWidth),
+          pdf.text(currentPage).catch(() => [] as readonly PdfTextSpan[]),
         ])
         if (!live) return
         // The new raster replaces the one on screen once it exists, whether what
         // changed was the width step or the page: emptying the pane first is the
         // flash a drag and a page turn used to be.
-        setShown({ page: requested, bitmap: rendered, text })
+        setShown({ page: currentPage, bitmap: rendered, text })
       } catch (cause) {
         if (live) setError(cause instanceof Error ? cause.message : String(cause))
       }
     })()
     return () => { live = false }
-  }, [pdf, requested, renderWidth])
+  }, [currentPage, pdf, renderWidth])
 
   /** The only place a page number is decided: requests are clamped, not trusted. */
   const goTo = useCallback((next: number): void => {
@@ -378,6 +412,26 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   const reportDraft = useCallback((draft: SurfaceDraft): void => {
     remember(shownPageRef.current, draft)
   }, [remember])
+
+  // Persist the whole document's unsaved edits as one draft, settling before
+  // writing; remove it when the edits match the saved state or storage refuses.
+  useEffect(() => {
+    if (address === '' || figure === null) return
+    const drafts = seatRef.current.drafts
+    const draftMarks = allMarks(marks)
+    if (draftSnapshot(draftMarks, summary) === savedSnapshot) {
+      drafts.clear(figure.path)
+      return
+    }
+    const timer = setTimeout(() => {
+      const written = seatRef.current.drafts.write(figure.path, figure.sha256, draftMarks, summary, currentPage)
+      if (!written && !draftWarnedRef.current) {
+        draftWarnedRef.current = true
+        setStatus({ tone: 'error', text: translateRef.current('draftUnavailable') })
+      }
+    }, 120)
+    return () => { clearTimeout(timer) }
+  }, [address, currentPage, figure, marks, savedSnapshot, summary])
 
   // --- save and delivery ----------------------------------------------------
 
@@ -429,11 +483,15 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
       if (!deliver) {
         // The annotated document is the artifact the user asked for; the marks file
         // is named by the message when the annotation is sent.
+        setSavedSnapshot(draftSnapshot(input.marks, summary))
+        seats.drafts.clear(input.figure.path)
         setStatus({ tone: 'ok', text: `${copy('saved')}${saved.reviewPath ?? saved.annotationPath}` })
         return
       }
       const warnings = await seats.send(outgoing, saved, await reviewPages(pdf, pages), annotatedPdf)
       setMarks(groupByPage(outgoing.marks))
+      setSavedSnapshot(draftSnapshot(outgoing.marks, summary))
+      seats.drafts.clear(outgoing.figure.path)
       setRevision(current => current + 1)
       const text = `${copy('sent')}${saved.annotationPath}${warnings.length === 0 ? '' : ` ${warnings.join(' ')}`}`
       setStatus({ tone: warnings.length === 0 ? 'ok' : 'info', text })
@@ -456,11 +514,11 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
             the reader's request while the page itself waits for its raster, and
             the document's own count appears only once it has been opened — an
             unopened document has no count to state. */}
-        <button type="button" className="da-btn" disabled={requested <= 1}
-          onClick={() => { goTo(requested - 1) }}>{t('previousPage')}</button>
-        <span className="da-page">{pdf === null ? `${requested}` : `${requested} / ${pageCount}`}</span>
-        <button type="button" className="da-btn" disabled={requested >= pageCount}
-          onClick={() => { goTo(requested + 1) }}>{t('nextPage')}</button>
+        <button type="button" className="da-btn" disabled={currentPage <= 1}
+          onClick={() => { goTo(currentPage - 1) }}>{t('previousPage')}</button>
+        <span className="da-page">{pdf === null ? `${currentPage}` : `${currentPage} / ${pageCount}`}</span>
+        <button type="button" className="da-btn" disabled={currentPage >= pageCount}
+          onClick={() => { goTo(currentPage + 1) }}>{t('nextPage')}</button>
         <span className="da-spacer" />
         {pdf === null ? null : <span className="da-page">{t('documentScope', { pages: pageCount, marks: total })}</span>}
         <button type="button" className="da-btn" disabled={busy !== null}
@@ -491,6 +549,14 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
           t={t}
           content={undefined}
           page={shown.bitmap}
+          reviewDocument={figure === null ? undefined : {
+            path: figure.path,
+            sha256: figure.sha256,
+            mediaType: figure.mediaType,
+            page: shown.page,
+            pageCount,
+            marks: allMarks(marks),
+          }}
           draft={{ marks: marks.get(shown.page) ?? [] }}
           onDraftChange={reportDraft}
           nextMarkNo={nextMarkNo}

@@ -153,3 +153,141 @@ export function composerPlacementFor(
     figureSize.width,
   )
 }
+
+/** Handles a selected mark exposes for direct editing. */
+export type EditHandle = 'nw' | 'ne' | 'se' | 'sw' | 'p0' | 'p1' | 'mid'
+
+/** What a select-mode drag is changing. */
+export type EditTarget = 'move' | EditHandle
+
+/** One editable handle and where it sits in figure pixels. */
+export interface MarkHandle {
+  /** Which grip this is. */
+  readonly handle: EditHandle
+  /** Figure point where the grip is drawn. */
+  readonly point: FigurePoint
+}
+
+/** Minimum corner drag distance, in figure pixels. */
+const MIN_BOX_SIDE = 2
+
+/** Whether a select-mode drag may move or reshape a mark. */
+export function canMove(mark: AnnotationMark): boolean {
+  return mark.anchor === undefined
+}
+
+/** Radius of an editing grip in figure pixels, held near 6 screen pixels when zoomed. */
+export function clampHandleRadius(scale: number): number {
+  return Math.min(16, Math.max(3.2, 6 / scale))
+}
+
+/** Distance from one point to a line segment, in figure pixels. */
+export function distToSegment(point: FigurePoint, start: FigurePoint, end: FigurePoint): number {
+  const dx = end[0] - start[0]
+  const dy = end[1] - start[1]
+  const lengthSquared = dx * dx + dy * dy
+  if (lengthSquared === 0) return Math.hypot(point[0] - start[0], point[1] - start[1])
+  const t = Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / lengthSquared))
+  return Math.hypot(point[0] - (start[0] + t * dx), point[1] - (start[1] + t * dy))
+}
+
+/** Normalize a two-corner box and keep it at least two pixels wide and tall. */
+function resizeBox(fixed: FigurePoint, pointer: FigurePoint): readonly [FigurePoint, FigurePoint] {
+  const x = Math.min(pointer[0], fixed[0])
+  const y = Math.min(pointer[1], fixed[1])
+  const width = Math.max(MIN_BOX_SIDE, Math.abs(pointer[0] - fixed[0]))
+  const height = Math.max(MIN_BOX_SIDE, Math.abs(pointer[1] - fixed[1]))
+  return [[x, y], [x + width, y + height]]
+}
+
+/** List the grips a selected mark shows. */
+export function markHandles(mark: AnnotationMark): readonly MarkHandle[] {
+  if (!canMove(mark)) return []
+  if (mark.kind === 'rect' || mark.kind === 'ellipse' || mark.kind === 'mask') {
+    if (mark.points.length < 2) return []
+    const first = mark.points[0] as FigurePoint
+    const second = mark.points[1] as FigurePoint
+    const minX = Math.min(first[0], second[0])
+    const minY = Math.min(first[1], second[1])
+    const maxX = Math.max(first[0], second[0])
+    const maxY = Math.max(first[1], second[1])
+    return [
+      { handle: 'nw', point: [minX, minY] },
+      { handle: 'ne', point: [maxX, minY] },
+      { handle: 'se', point: [maxX, maxY] },
+      { handle: 'sw', point: [minX, maxY] },
+    ]
+  }
+  if (mark.kind === 'arrow') {
+    if (mark.points.length < 2) return []
+    const start = mark.points[0] as FigurePoint
+    const end = mark.points[mark.points.length - 1] as FigurePoint
+    const middle = mark.bend !== undefined && mark.points.length >= 3
+      ? mark.points[1] as FigurePoint
+      : [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2] as const
+    return [
+      { handle: 'p0', point: start },
+      { handle: 'mid', point: middle },
+      { handle: 'p1', point: end },
+    ]
+  }
+  return []
+}
+
+/**
+ * Apply one select-mode drag to the mark as it stood before the drag began.
+ * @param before - the mark when the pointer went down.
+ * @param target - moving the whole mark or dragging one grip.
+ * @param origin - figure point where the drag began.
+ * @param pointer - current figure point.
+ * @param bendCurve - whether Shift is held while dragging an arrow's midpoint.
+ * @returns the updated mark.
+ */
+export function applyEdit(
+  before: AnnotationMark,
+  target: EditTarget,
+  origin: FigurePoint,
+  pointer: FigurePoint,
+  bendCurve: boolean,
+): AnnotationMark {
+  if (target === 'move') {
+    const dx = pointer[0] - origin[0]
+    const dy = pointer[1] - origin[1]
+    return { ...before, points: before.points.map(([x, y]) => [x + dx, y + dy] as FigurePoint) }
+  }
+  if (target === 'nw' || target === 'ne' || target === 'se' || target === 'sw') {
+    const first = before.points[0] as FigurePoint
+    const second = before.points[1] as FigurePoint
+    const minX = Math.min(first[0], second[0])
+    const minY = Math.min(first[1], second[1])
+    const maxX = Math.max(first[0], second[0])
+    const maxY = Math.max(first[1], second[1])
+    const fixed: FigurePoint = target === 'nw'
+      ? [maxX, maxY]
+      : target === 'ne'
+        ? [minX, maxY]
+        : target === 'se'
+          ? [minX, minY]
+          : [maxX, minY]
+    const [a, b] = resizeBox(fixed, pointer)
+    return { ...before, points: [a, b] }
+  }
+  const points = [...before.points]
+  if (target === 'p0') {
+    points[0] = pointer
+    return { ...before, points }
+  }
+  if (target === 'p1') {
+    points[points.length - 1] = pointer
+    return { ...before, points }
+  }
+  const start = before.points[0] as FigurePoint
+  const end = before.points[before.points.length - 1] as FigurePoint
+  if (bendCurve) return { ...before, bend: 'curve', points: [start, pointer, end] }
+  if (distToSegment(pointer, start, end) < 3.5) {
+    const straight: AnnotationMark = { ...before, points: [start, end] }
+    Reflect.deleteProperty(straight, 'bend')
+    return straight
+  }
+  return { ...before, bend: 'poly', points: [start, pointer, end] }
+}

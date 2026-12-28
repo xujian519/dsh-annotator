@@ -10,3 +10,6 @@ coverage/
 # 系统与编辑器噪声
 .DS_Store
 *.log
+
+# 验证证据（verify-dsh-annotator 产出，不进仓）
+artifacts/

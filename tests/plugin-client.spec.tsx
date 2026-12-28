@@ -225,7 +225,7 @@ describe('browser entry', () => {
     }
     const injected = factory('s9')
     expect(injected.AnnotatorBody).toBe(AnnotatorBody)
-    expect(Object.keys(injected.seat).sort()).toEqual(['load', 'save', 'send'])
+    expect(Object.keys(injected.seat).sort()).toEqual(['drafts', 'load', 'save', 'send'])
     expect(injected.sessionId).toBe('s9')
     expect(injected.localeId).toBe('en-US')
     const result = await injected.renderOffice('s9', '/w/a.docx')
@@ -253,7 +253,7 @@ describe('browser entry', () => {
     // arrive through the injection rather than through an import.
     const injected = factory('s1')
     expect(injected.AnnotatorBody).toBe(AnnotatorBody)
-    expect(Object.keys(injected.seat).sort()).toEqual(['load', 'save', 'send'])
+    expect(Object.keys(injected.seat).sort()).toEqual(['drafts', 'load', 'save', 'send'])
   })
 
   it('builds the seat in the active locale, so a sent document speaks it', async () => {

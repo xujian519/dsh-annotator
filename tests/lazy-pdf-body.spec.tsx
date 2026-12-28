@@ -57,6 +57,11 @@ function renderSync(props: Partial<LazyPdfBodyProps> = {}): { readonly host: HTM
       load: async () => ({ path: '/w/report.pdf', mediaType: 'application/pdf', sha256: 'a'.repeat(64), annotation: null }),
       save: async () => ({ annotationPath: '/w/a.annot.json', reviewPath: null }),
       send: async () => [],
+      drafts: {
+        read: () => ({ state: 'none' }),
+        write: () => true,
+        clear: () => {},
+      },
     },
     ...props,
   } as LazyPdfBodyProps

@@ -10,7 +10,7 @@
 import type { AnnotationMark } from '../shared/annotation'
 import { markNumber, markStatus } from '../shared/annotation'
 import { BADGE_RADIUS, badgeCenter } from './mark-geometry'
-import { MARK_FONT_STACK, STROKE_WIDTH, TEXT_FONT_SIZE, markPathData, textMarkBox } from './render'
+import { HIGHLIGHT_OPACITY, MASK_FILL, MARK_FONT_STACK, markPathData, rectBox, textMarkBox, widthOf } from './render'
 
 /** The figure layer placed under the marks. */
 export type FigureLayer =
@@ -50,12 +50,30 @@ function escapeXml(value: string): string {
 function markSvg(mark: AnnotationMark, number: number, figureWidth: number, figureHeight: number): string {
   const path = markPathData(mark)
   const font = escapeXml(MARK_FONT_STACK)
+  const color = escapeXml(mark.color)
+  const spec = widthOf(mark)
   const parts: string[] = []
-  if (path !== undefined) {
+  if (mark.kind === 'mask') {
+    if (path !== undefined) {
+      const [x, y, width, height] = rectBox(
+        mark.points[0] as readonly [number, number],
+        mark.points[1] as readonly [number, number],
+      )
+      parts.push(`<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${MASK_FILL}"/>`)
+    }
+  } else if (mark.kind === 'highlight') {
+    if (path !== undefined) {
+      parts.push(
+        `<path d="${path}" fill="none" stroke="${color}" stroke-width="${spec.hl}"`
+        + ` stroke-linecap="round" stroke-linejoin="round" opacity="${HIGHLIGHT_OPACITY}"`
+        + ' style="mix-blend-mode:multiply"/>',
+      )
+    }
+  } else if (path !== undefined) {
     parts.push(
-      `<path d="${path}" fill="none" stroke="#ffffff" stroke-width="${STROKE_WIDTH + 2.5}"`
+      `<path d="${path}" fill="none" stroke="#ffffff" stroke-width="${spec.stroke + 2.5}"`
       + ' stroke-linecap="round" stroke-linejoin="round"/>',
-      `<path d="${path}" fill="none" stroke="${mark.color}" stroke-width="${STROKE_WIDTH}"`
+      `<path d="${path}" fill="none" stroke="${color}" stroke-width="${spec.stroke}"`
       + ' stroke-linecap="round" stroke-linejoin="round"/>',
     )
   }
@@ -64,15 +82,15 @@ function markSvg(mark: AnnotationMark, number: number, figureWidth: number, figu
   const box = mark.kind === 'text' ? textMarkBox(mark) : undefined
   if (box !== undefined) {
     parts.push(
-      `<rect x="${box.x - 4}" y="${box.y - TEXT_FONT_SIZE}" width="${box.width}" height="${box.height}"`
-      + ` rx="3" fill="#ffffff" stroke="${mark.color}" stroke-width="1"/>`,
-      `<text x="${box.x}" y="${box.y}" font-family="${font}" font-size="${TEXT_FONT_SIZE}"`
-      + ` fill="${mark.color}">${escapeXml(box.text)}</text>`,
+      `<rect x="${box.x - 4}" y="${box.y - spec.text}" width="${box.width}" height="${box.height}"`
+      + ` rx="3" fill="#ffffff" stroke="${color}" stroke-width="1"/>`,
+      `<text x="${box.x}" y="${box.y}" font-family="${font}" font-size="${spec.text}"`
+      + ` fill="${color}">${escapeXml(box.text)}</text>`,
     )
   }
   const [badgeX, badgeY] = badgeCenter(mark, figureWidth, figureHeight)
   parts.push(
-    `<circle cx="${badgeX}" cy="${badgeY}" r="${BADGE_RADIUS}" fill="${mark.color}" stroke="#ffffff" stroke-width="2"/>`,
+    `<circle cx="${badgeX}" cy="${badgeY}" r="${BADGE_RADIUS}" fill="${color}" stroke="#ffffff" stroke-width="2"/>`,
     `<text x="${badgeX}" y="${badgeY}" text-anchor="middle" dominant-baseline="central"`
     + ` font-family="${font}" font-size="11" font-weight="700" fill="#ffffff">${number}</text>`,
   )

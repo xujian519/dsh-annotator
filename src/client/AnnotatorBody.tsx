@@ -19,7 +19,7 @@ import {
 } from 'react'
 import { resolveTranslate, type AnnotatorBodyProps, type TranslateVars } from './annotator-contract'
 import { parseFileAddress } from '../shared/address'
-import type { AnnotationDocument, AnnotationMark, FigureBox, MarkAnchor, MarkIntent, SummaryLocale } from '../shared/annotation'
+import type { AnnotationDocument, AnnotationMark, FigureBox, MarkAnchor, MarkIntent, MarkWidth, SummaryLocale } from '../shared/annotation'
 import {
   ANNOTATION_VERSION,
   MARK_INTENTS,
@@ -27,13 +27,14 @@ import {
   anchorHeadline,
   describeMarkList,
   markIntent,
+  markMarker,
   markNumber,
   markStatus,
   nextMarkNumber,
   normalizeMarks,
 } from '../shared/annotation'
 import { figureMediaType } from '../shared/figure-kind'
-import { Canvas, nextMarkId, type Tool } from './Canvas'
+import { Canvas, nextMarkId, type EditAction, type Tool } from './Canvas'
 import { composeReviewSvg, rasterizePng, bytesToDataUrl, type FigureLayer } from './export'
 import { figureSvgMarkup, parseFigureSvg, svgIntrinsicSize, svgViewBox } from './figure-dom'
 import { RENDER_WIDTH, anchorInDocument, buildRenderedDocument, loadFrameDocument, quoteAnchorInDocument } from './html-dom'
@@ -45,11 +46,30 @@ import { boxPoints, composerPlacementFor } from './mark-geometry'
 import { svgAnchorAt } from './element-pick'
 import { deliverAnnotation } from './session'
 import { ensureStyles } from './styles'
+import { clearDraft, createDraft, draftSignature, localDraftStorage, readDraft, writeDraft } from './draft-storage'
+import { ReviewSheet, type ReviewSheetData } from './review-sheet'
 
-export type { AnnotatorBodyProps, AnnotatorInjected, BodyContent, PageSurface, SurfaceDraft, Translate, TranslateVars } from './annotator-contract'
+export type { AnnotatorBodyProps, AnnotatorInjected, BodyContent, PageSurface, ReviewDocument, SurfaceDraft, Translate, TranslateVars } from './annotator-contract'
 
 /** Palette offered by the colour popover. */
-const COLORS = ['#e03131', '#1971c2', '#f08c00', '#2f9e44', '#7c3aed'] as const
+const COLORS = ['#e5484d', '#d97706', '#16a34a', '#2563eb', '#7c3aed', '#eab308', '#64748b'] as const
+
+/** Automatic color per intent. */
+const INTENT_COLOR: Readonly<Record<MarkIntent, string>> = {
+  fix: '#e5484d',
+  suggest: '#2563eb',
+  question: '#d97706',
+}
+
+/** Width tiers in cycle order. */
+const WIDTH_KEYS: readonly MarkWidth[] = ['fine', 'mid', 'bold']
+
+/** Copy keys naming each width tier. */
+const WIDTH_LABELS: Readonly<Record<MarkWidth, string>> = {
+  fine: 'widthFine',
+  mid: 'widthMid',
+  bold: 'widthBold',
+}
 
 /** Where a tool is offered: everywhere, on element surfaces, or on rendered HTML only. */
 type ToolScope = 'any' | 'element' | 'html'
@@ -71,6 +91,8 @@ const TOOLS: readonly ToolEntry[] = [
   { tool: 'arrow', icon: 'arrow', label: 'toolArrow', key: 'A', scope: 'any' },
   { tool: 'rect', icon: 'rect', label: 'toolRect', key: 'R', scope: 'any' },
   { tool: 'ellipse', icon: 'ellipse', label: 'toolEllipse', key: 'E', scope: 'any' },
+  { tool: 'highlight', icon: 'highlight', label: 'toolHighlight', key: 'H', scope: 'any' },
+  { tool: 'mask', icon: 'mask', label: 'toolMask', key: 'X', scope: 'any' },
   { tool: 'pen', icon: 'pen', label: 'toolPen', key: 'P', scope: 'any' },
   { tool: 'text', icon: 'text', label: 'toolText', key: 'T', scope: 'any' },
 ]
@@ -95,9 +117,9 @@ function toolsFor(mediaType: string | undefined): readonly ToolEntry[] {
  * @returns core tools for the tiny tier.
  */
 function tinyCoreTools(mediaType: string | undefined): readonly Tool[] {
-  if (mediaType === 'text/html') return ['select', 'pick', 'quote', 'arrow', 'rect']
-  if (mediaType === 'image/svg+xml') return ['select', 'pick', 'arrow', 'rect']
-  return ['select', 'arrow', 'rect', 'text']
+  if (mediaType === 'text/html') return ['select', 'pick', 'quote', 'arrow', 'rect', 'highlight']
+  if (mediaType === 'image/svg+xml') return ['select', 'pick', 'arrow', 'rect', 'highlight']
+  return ['select', 'arrow', 'rect', 'highlight']
 }
 
 /** Tool keys for the window-level shortcuts. */
@@ -108,6 +130,8 @@ const KEY_TO_TOOL: Readonly<Record<string, Tool>> = {
   a: 'arrow',
   r: 'rect',
   e: 'ellipse',
+  h: 'highlight',
+  x: 'mask',
   p: 'pen',
   t: 'text',
 }
@@ -126,6 +150,8 @@ const KEY_TO_COLOR: Readonly<Record<string, string>> = {
   '3': COLORS[2],
   '4': COLORS[3],
   '5': COLORS[4],
+  '6': COLORS[5],
+  '7': COLORS[6],
 }
 
 /** Copy keys naming each mark kind. */
@@ -135,6 +161,8 @@ const KIND_LABELS: Readonly<Record<AnnotationMark['kind'], string>> = {
   ellipse: 'kindEllipse',
   pen: 'kindPen',
   text: 'kindText',
+  highlight: 'kindHighlight',
+  mask: 'kindMask',
 }
 
 /** Toast tone. */
@@ -260,8 +288,13 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const mode = props.mode ?? ownMode
   const chooseMode = props.onModeChange ?? setOwnMode
   const [tool, setTool] = useState<Tool>('arrow')
-  const [color, setColor] = useState<string>(COLORS[0])
+  const [color, setColor] = useState<string>(INTENT_COLOR.fix)
+  const [widthKey, setWidthKey] = useState<MarkWidth>('mid')
+  const [autoColor, setAutoColor] = useState(true)
   const [marks, setMarks] = useState<AnnotationMark[]>(() => normalizeMarks(props.draft?.marks ?? []))
+  /** Signature of the last saved state; edits differing from it are an unsaved draft. */
+  const [savedSnapshot, setSavedSnapshot] = useState(() => draftSignature([], ''))
+  const draftWarnedRef = useRef(false)
   const [past, setPast] = useState<AnnotationMark[][]>([])
   const [future, setFuture] = useState<AnnotationMark[][]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -282,8 +315,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const [busy, setBusy] = useState<'saving' | 'sending' | null>(null)
   const [toast, setToast] = useState<Toast | null>(null)
   const [colorOpen, setColorOpen] = useState(false)
+  const [widthOpen, setWidthOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [review, setReview] = useState<ReviewSheetData | null>(null)
   const [trayOpen, setTrayOpen] = useState(true)
   const [resolvedOpen, setResolvedOpen] = useState(false)
   const [pickHover, setPickHover] = useState<{ readonly bbox: FigureBox; readonly label: string } | null>(null)
@@ -329,6 +364,15 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     if (figure.kind === 'html') return { width: figure.width, height: htmlHeight }
     return rasterSize
   }, [figure, htmlHeight, rasterSize])
+
+  /** Document facts for the read-only outward preview; a page body gets them from its owner. */
+  const reviewDocument = props.reviewDocument ?? (loaded === null ? null : {
+    path: loaded.path,
+    sha256: loaded.sha256,
+    mediaType: loaded.mediaType,
+    marks,
+  })
+  const closeReview = useCallback((): void => { setReview(null) }, [])
 
   // --- figure loading -------------------------------------------------------
 
@@ -420,12 +464,39 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
         if (controller.signal.aborted) return
         setLoaded(result)
         setHostError(null)
+        const storage = localDraftStorage()
+        const outcome = readDraft(result.path, result.sha256, storage)
         if (result.annotation !== null) {
-          setMarks(normalizeMarks(result.annotation.marks))
-          writeSummary(result.annotation.summary ?? '')
+          const savedMarks = normalizeMarks(result.annotation.marks)
+          const savedSummary = result.annotation.summary ?? ''
+          setSavedSnapshot(draftSignature(savedMarks, savedSummary))
           setCreatedAt(result.annotation.createdAt)
           setStale(result.annotation.figure.sha256 !== result.sha256)
-          if (result.annotation.marks.length > 0) chooseMode('annotate')
+          if (savedMarks.length > 0) chooseMode('annotate')
+          if (outcome.state === 'match') {
+            // The draft is the full document state; restore it over the saved
+            // baseline so unsaved work survives a reload even with a sidecar.
+            const draft = outcome.draft
+            setMarks([...draft.marks])
+            writeSummary(draft.summary)
+            if (draft.marks.length > 0 || draft.summary !== '') chooseMode('annotate')
+            notify(t('draftRestored', { count: draft.marks.length }), 'ok')
+          } else {
+            setMarks(savedMarks)
+            writeSummary(savedSummary)
+            if (outcome.state === 'stale') notify(t('draftStale'), 'info')
+          }
+        } else {
+          setSavedSnapshot(draftSignature([], ''))
+          if (outcome.state === 'match') {
+            const draft = outcome.draft
+            setMarks([...draft.marks])
+            writeSummary(draft.summary)
+            if (draft.marks.length > 0 || draft.summary !== '') chooseMode('annotate')
+            notify(t('draftRestored', { count: draft.marks.length }), 'ok')
+          } else if (outcome.state === 'stale') {
+            notify(t('draftStale'), 'info')
+          }
         }
       } catch (error) {
         if (controller.signal.aborted) return
@@ -433,7 +504,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
       }
     })()
     return () => { controller.abort() }
-  }, [address, chooseMode, isPage, mediaType, writeSummary])
+  }, [address, chooseMode, isPage, mediaType, notify, t, writeSummary])
 
   // --- fit width & pane tier ------------------------------------------------
 
@@ -482,22 +553,28 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
 
   const addMark = useCallback((mark: AnnotationMark): void => {
     const no = props.nextMarkNo === undefined ? nextMarkNumber(marks) : props.nextMarkNo()
-    commit([...marks, { ...mark, no, intent: 'fix', status: 'open' }])
-  }, [commit, marks, props.nextMarkNo])
+    const styled: AnnotationMark = {
+      ...mark,
+      color: autoColor ? INTENT_COLOR.fix : mark.color,
+      w: widthKey,
+      auto: autoColor,
+    }
+    commit([...marks, { ...styled, no, intent: 'fix', status: 'open' }])
+  }, [autoColor, commit, marks, props.nextMarkNo, widthKey])
 
   /** Turn a picked element or quoted text into a rectangle mark carrying its anchor. */
   const createAnchoredMark = useCallback((anchor: MarkAnchor): void => {
     const mark: AnnotationMark = {
       id: nextMarkId(),
       kind: 'rect',
-      color,
+      color: autoColor ? INTENT_COLOR.fix : color,
       points: boxPoints(anchor.bbox),
       anchor,
     }
     addMark(mark)
     setPickHover(null)
     setSelectedId(mark.id)
-  }, [addMark, color])
+  }, [addMark, autoColor, color])
 
   const removeMark = useCallback((id: string): void => {
     commit(marks.filter(mark => mark.id !== id))
@@ -510,7 +587,42 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   }, [])
 
   const setMarkIntent = useCallback((id: string, intent: MarkIntent): void => {
-    setMarks(current => current.map(mark => (mark.id === id ? { ...mark, intent } : mark)))
+    setMarks(current => current.map(mark => {
+      if (mark.id !== id) return mark
+      return mark.auto === true ? { ...mark, intent, color: INTENT_COLOR[intent] } : { ...mark, intent }
+    }))
+  }, [])
+
+  const editMark = useCallback((updated: AnnotationMark, action: EditAction): void => {
+    commit(marks.map(mark => (mark.id === updated.id ? updated : mark)))
+    const key = action === 'move' ? 'movedMark' : 'adjustedMark'
+    const index = marks.findIndex(mark => mark.id === updated.id)
+    notify(t(key, { no: markMarker(markNumber(updated, Math.max(0, index))) }), 'ok')
+  }, [commit, marks, notify, t])
+
+  const applyWidth = useCallback((next: MarkWidth): void => {
+    setWidthKey(next)
+    if (selectedId === null || !marks.some(mark => mark.id === selectedId)) return
+    commit(marks.map(mark => (mark.id === selectedId ? { ...mark, w: next } : mark)))
+  }, [commit, marks, selectedId])
+
+  const cycleWidth = useCallback((direction: 1 | -1): void => {
+    const index = WIDTH_KEYS.indexOf(widthKey)
+    const next = WIDTH_KEYS[(index + direction + WIDTH_KEYS.length) % WIDTH_KEYS.length] as MarkWidth
+    applyWidth(next)
+  }, [applyWidth, widthKey])
+
+  const chooseColor = useCallback((value: string): void => {
+    setColor(value)
+    setAutoColor(false)
+    setColorOpen(false)
+  }, [])
+
+  const toggleAutoColor = useCallback((): void => {
+    setAutoColor(on => {
+      if (!on) setColor(INTENT_COLOR.fix)
+      return !on
+    })
   }, [])
 
   const resolveMark = useCallback((id: string): void => {
@@ -580,12 +692,14 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     setTool(next)
     setMenuOpen(false)
     setColorOpen(false)
+    setWidthOpen(false)
     setPickHover(null)
   }, [])
 
   const pickMode = useCallback((next: 'view' | 'annotate'): void => {
     setMenuOpen(false)
     setColorOpen(false)
+    setWidthOpen(false)
     setShortcutsOpen(false)
     setPickHover(null)
     chooseMode(next)
@@ -621,6 +735,26 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
    * change) can hand the unsaved work back when the surface returns.
    */
   useEffect(() => { props.onDraftChange?.({ marks }) }, [marks, props.onDraftChange])
+
+  // Persist unsaved edits as a draft once they settle, and remove the draft when
+  // the edits match the saved state or storage refuses writes. A page surface is
+  // owned by its document, which keeps one draft for the whole file.
+  useEffect(() => {
+    if (isPage || address === '' || loaded === null) return
+    const storage = localDraftStorage()
+    if (draftSignature(marks, summary) === savedSnapshot) {
+      clearDraft(loaded.path, storage)
+      return
+    }
+    const timer = setTimeout(() => {
+      const written = writeDraft(loaded.path, createDraft(loaded.sha256, marks, summary), storage)
+      if (!written && !draftWarnedRef.current) {
+        draftWarnedRef.current = true
+        notify(t('draftUnavailable'), 'error')
+      }
+    }, 120)
+    return () => { clearTimeout(timer) }
+  }, [address, isPage, loaded, marks, notify, savedSnapshot, summary, t])
 
   // A composer only belongs to annotate mode; leaving it drops the selection.
   useEffect(() => {
@@ -683,6 +817,8 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
       setCreatedAt(document_.createdAt)
       setStale(false)
       if (!deliver) {
+        setSavedSnapshot(draftSignature(marks, summary))
+        clearDraft(document_.figure.path, localDraftStorage())
         setToast({ tone: 'ok', text: `${t('saved')}${saved.annotationPath}` })
         return
       }
@@ -702,13 +838,15 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
         includeDiagnostics,
       })
       setMarks(outgoingMarks)
+      setSavedSnapshot(draftSignature(outgoingMarks, summary))
+      clearDraft(document_.figure.path, localDraftStorage())
       setToast({ tone: 'ok', text: `${t('sent')}${saved.annotationPath}` })
     } catch (error) {
       setToast({ tone: 'error', text: `${t('saveError')}${error instanceof Error ? error.message : String(error)}` })
     } finally {
       setBusy(null)
     }
-  }, [activeMarks.length, address, buildDocument, exportPng, includeDiagnostics, layer, marks, marks.length, messageLocale, notify, props.sessions, sessionId, size, t])
+  }, [activeMarks.length, address, buildDocument, exportPng, includeDiagnostics, layer, marks, marks.length, messageLocale, notify, props.sessions, sessionId, size, summary, t])
 
   const copyMessage = useCallback((): void => {
     if (activeMarks.length === 0) return
@@ -718,6 +856,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (review !== null) return
       const key = event.key
       const lower = key.toLowerCase()
       const mod = event.metaKey || event.ctrlKey
@@ -765,7 +904,13 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
       if (pickedColor !== undefined) {
         event.preventDefault()
         setColor(pickedColor)
+        setAutoColor(false)
         setColorOpen(false)
+        return
+      }
+      if (key === '[' || key === ']') {
+        event.preventDefault()
+        cycleWidth(key === '[' ? -1 : 1)
         return
       }
       if ((key === 'Delete' || key === 'Backspace') && selectedId !== null) {
@@ -775,7 +920,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => { window.removeEventListener('keydown', onKeyDown) }
-  }, [isPage, mediaType, mode, pickTool, redo, removeMark, run, selectedId, shortcutsOpen, tool, undo])
+  }, [cycleWidth, isPage, mediaType, mode, pickTool, redo, removeMark, review, run, selectedId, shortcutsOpen, tool, undo])
 
   // --- render ---------------------------------------------------------------
 
@@ -846,15 +991,42 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
           </div>
           <div className="da-color-wrap">
             <button type="button" className="da-icon-btn da-color-btn" aria-label={t('color')} title={t('color')}
-              aria-pressed={colorOpen} onClick={() => { setColorOpen(open => !open); setMenuOpen(false) }}>
-              <span className="da-color-dot" style={{ background: color }} />
+              aria-pressed={colorOpen}
+              onClick={() => { setColorOpen(open => !open); setWidthOpen(false); setMenuOpen(false) }}>
+              <span className="da-color-dot" style={{ background: autoColor ? INTENT_COLOR.fix : color }} />
             </button>
             {colorOpen ? (
               <div className="da-pop da-color-pop" role="group" aria-label={t('color')}>
-                {COLORS.map(value => (
-                  <button key={value} type="button" className="da-swatch" aria-label={value}
-                    aria-pressed={color === value} title={value} style={{ background: value }}
-                    onClick={() => { setColor(value); setColorOpen(false) }} />
+                <div className="da-swatches">
+                  {COLORS.map(value => (
+                    <button key={value} type="button" className="da-swatch" aria-label={value}
+                      aria-pressed={!autoColor && color === value} title={value} style={{ background: value }}
+                      onClick={() => { chooseColor(value) }} />
+                  ))}
+                </div>
+                <button type="button" className="da-auto-row" aria-label={t('autoColor')}
+                  aria-pressed={autoColor} title={t('autoColorHint')} onClick={toggleAutoColor}>
+                  <span className="da-auto-tick">{autoColor ? '✓' : ''}</span>
+                  <span>{t('autoColor')}</span>
+                  <span className="da-auto-hint">{t('autoColorHint')}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+          <div className="da-width-wrap">
+            <button type="button" className="da-icon-btn da-width-btn" aria-label={t('width')}
+              title={`${t('width')} ([ / ])`} aria-pressed={widthOpen}
+              onClick={() => { setWidthOpen(open => !open); setColorOpen(false); setMenuOpen(false) }}>
+              <Icon name="width" />
+            </button>
+            {widthOpen ? (
+              <div className="da-pop da-width-pop" role="group" aria-label={t('width')}>
+                {WIDTH_KEYS.map(key => (
+                  <button key={key} type="button" className={`da-width-opt${widthKey === key ? ' da-on' : ''}`}
+                    aria-label={t(WIDTH_LABELS[key])} aria-pressed={widthKey === key} title={t(WIDTH_LABELS[key])}
+                    onClick={() => { applyWidth(key); setWidthOpen(false) }}>
+                    <span className={`da-width-line da-width-${key}`} />{t(WIDTH_LABELS[key])}
+                  </button>
                 ))}
               </div>
             ) : null}
@@ -871,11 +1043,34 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
         </>
       )}
       <span className="da-grow" />
+      {reviewDocument === null || size === null ? null : (
+        <button type="button" className="da-icon-btn da-review-btn"
+          aria-label={t('reviewSheet')} title={t('reviewSheetHint')}
+          onClick={() => {
+            setReview({
+              path: reviewDocument.path,
+              sha256: reviewDocument.sha256,
+              mediaType: reviewDocument.mediaType,
+              page: reviewDocument.page,
+              pageCount: reviewDocument.pageCount,
+              marks: reviewDocument.marks,
+              previewMarks: marks,
+              layer,
+              width: size.width,
+              height: size.height,
+            })
+            setColorOpen(false)
+            setWidthOpen(false)
+            setMenuOpen(false)
+          }}>
+          <Icon name="sheet" />{labeledMode ? <span className="da-review-label">{t('reviewSheet')}</span> : null}
+        </button>
+      )}
       <div className="da-more-wrap">
         <button type="button"
           className={`da-icon-btn da-more-btn${activeHiddenEntry === undefined ? '' : ' da-on'}`}
           aria-label={moreLabel} title={moreLabel} aria-expanded={menuOpen}
-          onClick={() => { setMenuOpen(open => !open); setColorOpen(false) }}>
+          onClick={() => { setMenuOpen(open => !open); setColorOpen(false); setWidthOpen(false) }}>
           <Icon name={activeHiddenEntry === undefined ? 'more' : activeHiddenEntry.icon} />
         </button>
         {menuOpen ? (
@@ -1115,7 +1310,8 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
             </div>
           ))}
           <div className="da-ks-group">{t('color')}</div>
-          <div className="da-ks-row"><span>{t('shortcutColor')}</span><kbd>1 – 5</kbd></div>
+          <div className="da-ks-row"><span>{t('shortcutColor')}</span><kbd>1 – 7</kbd></div>
+          <div className="da-ks-row"><span>{t('shortcutWidth')}</span><kbd>[ / ]</kbd></div>
           <div className="da-ks-group">{t('shortcutEdit')}</div>
           <div className="da-ks-row"><span>{t('noteDone')}</span><kbd>Enter</kbd></div>
           <div className="da-ks-row"><span>{t('noteNewline')}</span><kbd>Shift + Enter</kbd></div>
@@ -1195,7 +1391,8 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
                     height={size.height}
                     marks={marks}
                     tool={mode === 'annotate' ? tool : 'select'}
-                    color={color}
+                    color={autoColor ? INTENT_COLOR.fix : color}
+                    markWidth={widthKey}
                     containerRef={figureHostRef}
                     anchoring={isVector}
                     anchorAtFigurePoint={figure?.kind === 'html' ? anchorAtFigurePoint : undefined}
@@ -1206,6 +1403,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
                     onSelect={setSelectedId}
                     onAdd={addMark}
                     onRemove={removeMark}
+                    onEdit={editMark}
                   />
                 )}
               </div>
@@ -1240,6 +1438,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
       </div>
 
       {renderShortcuts()}
+      {review === null ? null : <ReviewSheet {...review} t={t} locale={messageLocale} onClose={closeReview} />}
     </div>
   )
 }
