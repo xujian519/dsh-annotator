@@ -26,7 +26,11 @@ export interface OfficeRenderFailure {
   /** Optional human-readable message. */
   readonly message?: string | undefined
   /** Optional structured details. */
-  readonly details?: { readonly reason?: string | undefined } | undefined
+  readonly details?: {
+    readonly reason?: string | undefined
+    readonly endpoint?: string | undefined
+    readonly field?: string | undefined
+  } | undefined
 }
 
 /** Result of asking the host to convert one Office document. */
@@ -34,19 +38,30 @@ export type OfficeRenderResult =
   | { readonly ok: true; readonly value: OfficeRenderedBytes }
   | { readonly ok: false; readonly error: OfficeRenderFailure }
 
+/** Target execution host and absolute Office path accepted by current DSH. */
+export interface OfficeLocation {
+  /** Absolute path of the source document. */
+  readonly path: string
+  /** Non-local execution host identifier; omitted for the local filesystem. */
+  readonly hostId?: string
+}
+
 /** The conversion namespace as this plugin calls it. */
 export interface OfficeKitNamespace {
   /**
    * Convert one Office file to PDF.
+   *
+   * Current DSH takes an `OfficeLocation` object; DSH 0.4.0 and earlier take
+   * the raw path string. Callers try the location object first.
    * @param sessionId - session scope authorizing the file.
-   * @param path - workspace path of the source document.
+   * @param location - target host and path of the source document, or the legacy raw path.
    * @param priority - foreground conversion for a visible tab.
    * @param signal - cancels the conversion.
    * @returns converted bytes or a declared failure.
    */
   render(
     sessionId: string,
-    path: string,
+    location: OfficeLocation | string,
     priority: 'foreground',
     signal?: AbortSignal,
   ): Promise<OfficeRenderResult>
@@ -82,6 +97,18 @@ function lookup(source: OfficeLookup): OfficeKitNamespace | undefined {
 }
 
 /**
+ * Whether the host rejected our location object only because its older `render`
+ * signature binds the second wire field to a raw path string.
+ */
+function rejectsLocationAsPath(error: OfficeRenderFailure): boolean {
+  const details = error.details
+  return error.code === 'gateway/input-invalid'
+    && details !== undefined
+    && details.endpoint === 'officeKit/render'
+    && details.field === 'path'
+}
+
+/**
  * Create the conversion callback one Office body calls.
  * @param ctx - client context carrying `get` and `inject`.
  * @returns the conversion callback, reporting `unavailable` when no namespace exists.
@@ -97,6 +124,8 @@ export function createOfficeRender(ctx: OfficeContext): OfficeRender {
       return { ok: false, error: { code: 'unavailable', message: 'Office conversion is unavailable' } }
     }
     try {
+      const result = await officeKit.render(sessionId, { path }, 'foreground', signal)
+      if (result.ok || !rejectsLocationAsPath(result.error)) return result
       return await officeKit.render(sessionId, path, 'foreground', signal)
     } catch (error) {
       return { ok: false, error: { code: 'failed', message: error instanceof Error ? error.message : String(error) } }

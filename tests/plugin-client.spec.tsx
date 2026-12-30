@@ -229,7 +229,7 @@ describe('browser entry', () => {
     expect(injected.sessionId).toBe('s9')
     expect(injected.localeId).toBe('en-US')
     const result = await injected.renderOffice('s9', '/w/a.docx')
-    expect(render).toHaveBeenCalledWith('s9', '/w/a.docx', 'foreground', undefined)
+    expect(render).toHaveBeenCalledWith('s9', { path: '/w/a.docx' }, 'foreground', undefined)
     expect(result).toMatchObject({ ok: true, value: { version: 'v1' } })
   })
 
