@@ -132,6 +132,39 @@ describe('OfficeAnnotatorBody', () => {
     expect(host?.querySelector('[data-testid="lazy-pdf"]')).not.toBeNull()
   })
 
+  it('reads converted bytes from a Blob returned by current DSH clients', async () => {
+    class TestBlob {
+      constructor(private readonly bytes: Uint8Array) {}
+      async arrayBuffer(): Promise<ArrayBuffer> {
+        return this.bytes.buffer as ArrayBuffer
+      }
+    }
+    vi.stubGlobal('Blob', TestBlob)
+    const req = request()
+    await mount(props({
+      content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'],
+      renderOffice: vi.fn(async (): Promise<OfficeRenderResult> => ({
+        ok: true,
+        value: {
+          data: new TestBlob(new Uint8Array([4, 5, 6])) as unknown as Blob,
+          version: 'v2',
+          missingFonts: [],
+          generation: 'g2',
+        },
+      })),
+    }))
+    await settle()
+    expect(req.loaded).toHaveBeenCalledWith('v2')
+    const passed = defined(lazy.props)
+    expect(passed.content).toEqual({ kind: 'bytes', data: new Uint8Array([4, 5, 6]) })
+    expect(passed.rendered).toEqual({
+      via: 'officeKit',
+      generation: 'g2',
+      sha256: createHash('sha256').update(new Uint8Array([4, 5, 6])).digest('hex'),
+      missingFonts: [],
+    })
+  })
+
   it('uses the injected session id for an absolute address and reports the retry button', async () => {
     const req = request()
     const renderOffice = vi.fn(async (): Promise<OfficeRenderResult> => ({ ok: false, error: { code: 'unavailable', message: 'no converter' } }))
