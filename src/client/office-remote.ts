@@ -9,8 +9,8 @@
 
 /** Converted PDF bytes and the facts the host reports with them. */
 export interface OfficeRenderedBytes {
-  /** Complete converted PDF bytes. */
-  readonly data: Uint8Array<ArrayBuffer>
+  /** Complete converted PDF bytes: a `Blob` from current DSH clients, a byte array from 0.4.0 and earlier. */
+  readonly data: Uint8Array<ArrayBuffer> | Blob
   /** Source workspace file version the conversion corresponds to. */
   readonly version: string
   /** Font families the converter could not load. */

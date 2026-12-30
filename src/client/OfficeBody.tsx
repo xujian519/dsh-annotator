@@ -125,7 +125,8 @@ export function OfficeAnnotatorBody(props: OfficeBodyProps): ReactNode {
           request.failed()
           return
         }
-        const data = new Uint8Array(result.value.data)
+        const raw = result.value.data
+        const data = raw instanceof Blob ? new Uint8Array(await raw.arrayBuffer()) : new Uint8Array(raw)
         const sha256 = await digestHex(data)
         if (!live) return
         setState({
