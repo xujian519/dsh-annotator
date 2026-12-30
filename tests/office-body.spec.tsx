@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 /** The Office body: conversion states, retry, and handing converted bytes to the PDF body. */
-import { Blob as NodeBlob } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -134,14 +133,20 @@ describe('OfficeAnnotatorBody', () => {
   })
 
   it('reads converted bytes from a Blob returned by current DSH clients', async () => {
-    vi.stubGlobal('Blob', NodeBlob)
+    class TestBlob {
+      constructor(private readonly bytes: Uint8Array) {}
+      async arrayBuffer(): Promise<ArrayBuffer> {
+        return this.bytes.buffer as ArrayBuffer
+      }
+    }
+    vi.stubGlobal('Blob', TestBlob)
     const req = request()
     await mount(props({
       content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'],
       renderOffice: vi.fn(async (): Promise<OfficeRenderResult> => ({
         ok: true,
         value: {
-          data: new NodeBlob([new Uint8Array([4, 5, 6])]) as unknown as Blob,
+          data: new TestBlob(new Uint8Array([4, 5, 6])) as unknown as Blob,
           version: 'v2',
           missingFonts: [],
           generation: 'g2',
