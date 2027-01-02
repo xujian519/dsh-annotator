@@ -18,6 +18,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import shell
+
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
@@ -68,13 +70,7 @@ def main():
 
     def open_file(page, name):
         page.goto(meta["url"])
-        page.wait_for_timeout(1800)
-        page.wait_for_selector('button[aria-label="打开右侧边栏"], button:has-text("工作区文件")', timeout=10000)
-        if page.get_by_role("button", name="打开右侧边栏").is_visible():
-            page.get_by_role("button", name="打开右侧边栏").click()
-            page.wait_for_timeout(350)
-        page.get_by_role("button", name="工作区文件").first.click()
-        page.wait_for_timeout(450)
+        shell.enter_shell(page)
         page.get_by_role("button", name=name, exact=True).first.click()
         page.wait_for_selector(".da-root", timeout=20000)
         page.wait_for_timeout(1000)

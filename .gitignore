@@ -13,3 +13,6 @@ coverage/
 
 # 验证证据（verify-dsh-annotator 产出，不进仓）
 artifacts/
+
+# Python bytecode from importing the verification skill's shared modules.
+.agents/skills/verify-dsh-annotator/scripts/__pycache__/

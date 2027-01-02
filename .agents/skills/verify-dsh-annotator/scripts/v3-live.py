@@ -16,6 +16,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import shell
+
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 SVG = '''<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
   <rect x="80" y="80" width="240" height="140" rx="12" fill="#e8f0fe" stroke="#2563eb" stroke-width="2"/>
@@ -52,16 +54,11 @@ def main():
 
     def open_file(page, name):
         try:
-            page.wait_for_selector('button[aria-label="打开右侧边栏"], button:has-text("工作区文件")', timeout=10000)
+            shell.enter_shell(page)
         except Exception:
             print("DEBUG_BODY", page.locator("body").inner_text()[:800])
             page.screenshot(path=str(ev / "debug-page.png"))
             raise
-        if page.get_by_role("button", name="打开右侧边栏").is_visible():
-            page.get_by_role("button", name="打开右侧边栏").click()
-            page.wait_for_timeout(350)
-        page.get_by_role("button", name="工作区文件").first.click()
-        page.wait_for_timeout(450)
         page.get_by_role("button", name=name, exact=True).first.click()
         page.wait_for_selector(".da-root", timeout=15000)
         page.wait_for_timeout(700)
@@ -133,7 +130,6 @@ def main():
         page.on("console", lambda m: logs.append({"type": m.type, "text": m.text}))
         page.on("pageerror", lambda e: logs.append({"type": "pageerror", "text": str(e)}))
         page.goto(meta["url"])
-        page.wait_for_timeout(1800)
         open_file(page, file_name)
         page.get_by_role("button", name="标注", exact=True).click()
         page.wait_for_timeout(350)
@@ -240,7 +236,6 @@ def main():
         page.on("console", lambda m: logs.append({"type": m.type, "text": m.text}))
         page.on("pageerror", lambda e: logs.append({"type": "pageerror", "text": str(e)}))
         page.goto(meta["url"])
-        page.wait_for_timeout(1800)
         open_file(page, file_name)
         page.wait_for_timeout(600)
         check("draft_restored_seven", page.locator(".da-mark").count() == 7)
