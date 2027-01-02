@@ -135,13 +135,21 @@ describe('the lazy PDF body', () => {
     expect(host.textContent).toContain(zh.pdfRendererFailed)
     expect(host.querySelector('[role="alert"]')).not.toBeNull()
     expect(host.textContent).not.toContain('stub pages')
-    vi.doUnmock(CHUNK)
+    // The retry asks again, and this time the chunk arrives — but not at once, so the
+    // loading copy is what is on screen in between on every platform: a chunk that is
+    // already in the module cache can settle inside the very act() that delivered
+    // the click (it does so on Linux CI, and did not on macOS).
+    vi.doMock(CHUNK, async () => {
+      await new Promise(resolve => { setTimeout(resolve, 30) })
+      return vi.importActual<typeof import('../src/client/pdf/pdf')>(CHUNK)
+    })
     const retry = host.querySelector<HTMLButtonElement>('button.da-btn')
     if (retry === null) throw new Error('the failure state rendered no retry')
     expect(retry.textContent).toBe(zh.pdfRendererRetry)
     await act(async () => { retry.click() })
     expect(host.textContent).toContain(zh.pdfRendering)
     expect(host.textContent).not.toContain(zh.pdfRendererFailed)
+    await act(async () => { await new Promise(resolve => { setTimeout(resolve, 60) }) })
     await settle()
     expect(host.textContent).toContain('stub pages data:image/png;base64,p1')
     expect(host.querySelector('.da-chunk-failed')).toBeNull()
