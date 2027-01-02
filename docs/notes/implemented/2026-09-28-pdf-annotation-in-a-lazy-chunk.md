@@ -28,5 +28,5 @@ Superseded by: `2026-09-28-pdf-annotated-as-one-document.md`（一份文档一�
 - 只有真正打开 PDF 才付 6.8 MB 的下载与解析成本，其余会话零成本。
 - 与 shell 使用同一版 PDF.js（6.3.289），因此继承它对浏览器的要求（用到 `Map.prototype.getOrInsertComputed`）。这不是新增的兼容面：内置的只读 PDF 预览有同样要求，应用内的 Electron 44 / Chromium 142+ 满足。
 - 标注 N 页会得到 N 份 JSON 与 N 张 PNG，而不是一份合并文档；换来的是坐标不会错位、撤销不会跨页串台。若以后要把多页并成"一份 PDF 批注"，需要另立一条决策。
-- 主包多了一个 Suspense 边界与一条注入契约（`AnnotatorBody` 由主包传入分块）。
+- 主包多了一个 Suspense 边界与一条注入契约（`AnnotatorBody` 由主包传入分块）。后续：2026-01-02 起 Suspense 边界改为组件 state（宿主 React 19 对回退揭示有 300 ms 节流，见 [PDF 打开不走 Suspense 回退](./2026-01-02-pdf-open-without-suspense-fallback.md)）；注入契约不变。
 - 真浏览器验证（本机临时脚手架，不进仓）：加载真实构建产物与真实宿主路由，打开一份 3 页 PDF → 第 1 页由 PDF.js 渲染为 1952×1562 位图（页面单位 1125×900）→ 翻到第 2 页 → 画一条箭头 → 保存 → 宿主写出 `verify.pdf.p1.annot.json`（page 1 / pageCount 3，坐标为页面单位）与 317 KB 的标注 PNG，控制台无报错。
