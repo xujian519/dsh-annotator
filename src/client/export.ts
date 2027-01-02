@@ -146,17 +146,32 @@ export function composeReviewSvg(layer: FigureLayer, marks: readonly AnnotationM
 }
 
 /**
+ * Long edge, in pixels, a review image is scaled up to and no further: what a vision model
+ * still resolves.
+ */
+const REVIEW_EDGE = 2400
+
+/**
+ * Most pixels one review image may carry. A camera scan of a drawing is tens of megapixels;
+ * rasterizing it whole holds hundreds of megabytes for a picture the model reads at a fraction
+ * of that, and the PNG would outrun what the host accepts beside the marks.
+ */
+const MAX_REVIEW_PIXELS = 16_000_000
+
+/**
  * Rasterization scale for one review image.
  *
  * The export is meant to be read, not archived, so it is scaled up only until the
- * long edge reaches the size a vision model still resolves, and never past twice
- * the surface's own pixels.
+ * long edge reaches {@link REVIEW_EDGE}, never past twice the surface's own pixels, and
+ * a surface past {@link MAX_REVIEW_PIXELS} is scaled down to that budget.
  * @param width - surface width in units.
  * @param height - surface height in units.
  * @returns the device scale to rasterize at.
  */
 export function reviewScale(width: number, height: number): number {
-  return Math.min(2, Math.max(1, 2400 / Math.max(width, height)))
+  const readable = Math.min(2, Math.max(1, REVIEW_EDGE / Math.max(width, height)))
+  const area = width * height
+  return area > 0 ? Math.min(readable, Math.sqrt(MAX_REVIEW_PIXELS / area)) : readable
 }
 
 /**

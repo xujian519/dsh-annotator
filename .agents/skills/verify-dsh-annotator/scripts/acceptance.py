@@ -12,6 +12,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import shell
+
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
@@ -70,21 +72,40 @@ def main():
 
     checks = {}
     logs = []
+    # What leaving the browser proves about delivery: the upload's status, and the
+    # prompt's parts. A message that only says "attached" proves nothing.
+    uploads = {}
+    prompts = {}
 
     def check(name, cond):
         checks[name] = bool(cond)
         if not cond:
             print("FAIL_CHECK", name)
 
+    def watch(page, kind):
+        """Record the upload's HTTP status and the prompt's parts for one format."""
+        def on_request(request):
+            # The upload carries its session and file name in the query string, and a
+            # dedicated worker sends it; match on the path, not on the whole URL.
+            path = request.url.split("?", 1)[0]
+            if path.endswith("/api/session/uploadFileBinary"):
+                uploads.setdefault(kind, []).append({"status": None})
+            elif path.endswith("/api/session/prompt") and request.method == "POST":
+                try:
+                    prompts[kind] = json.loads(request.post_data or "{}")
+                except Exception:  # noqa: BLE001
+                    prompts[kind] = {}
+
+        def on_response(response):
+            if response.url.split("?", 1)[0].endswith("/api/session/uploadFileBinary") and uploads.get(kind):
+                uploads[kind][-1]["status"] = response.status
+
+        page.on("request", on_request)
+        page.on("response", on_response)
+
     def open_file(page, name):
         page.goto(meta["url"])
-        page.wait_for_timeout(1800)
-        page.wait_for_selector('button[aria-label="打开右侧边栏"], button:has-text("工作区文件")', timeout=10000)
-        if page.get_by_role("button", name="打开右侧边栏").is_visible():
-            page.get_by_role("button", name="打开右侧边栏").click()
-            page.wait_for_timeout(350)
-        page.get_by_role("button", name="工作区文件").first.click()
-        page.wait_for_timeout(450)
+        shell.enter_shell(page)
         page.get_by_role("button", name=name, exact=True).first.click()
         page.wait_for_selector(".da-root", timeout=20000)
         page.wait_for_timeout(1200)
@@ -97,9 +118,22 @@ def main():
             page.wait_for_timeout(400)
 
     def overlay_box(page):
+        """The first overlay's box, clipped to what the stage actually shows."""
         page.wait_for_selector("svg.da-overlay", timeout=15000)
         page.wait_for_timeout(250)
-        return page.locator("svg.da-overlay").first.bounding_box()
+        # A surface can be wider than its stage (an HTML frame at 100% is 1024 px, and the
+        # sidebar on upstream is narrower than on DSH Patent): a point beyond the stage is
+        # clipped away and never reaches the canvas, so fractions are taken of the visible part.
+        return page.evaluate("""() => {
+            const overlay = document.querySelector('svg.da-overlay')
+            const r = overlay.getBoundingClientRect()
+            const stage = overlay.closest('.da-stage') ?? overlay.parentElement
+            const s = stage.getBoundingClientRect()
+            const left = Math.max(r.left, s.left), top = Math.max(r.top, s.top)
+            const width = Math.min(r.right, s.right) - left, height = Math.min(r.bottom, s.bottom) - top
+            // No overlap with the stage means the clip found the wrong ancestor: keep the overlay's own box.
+            return width > 0 && height > 0 ? {x: left, y: top, width, height} : {x: r.left, y: r.top, width: r.width, height: r.height}
+        }""")
 
     def drag_frac(page, x0, y0, x1, y1, steps=10):
         b = overlay_box(page)
@@ -131,6 +165,7 @@ def main():
             page = ctx.new_page()
             page.on("console", lambda m, k=kind: logs.append({"kind": k, "type": m.type, "text": m.text}))
             page.on("pageerror", lambda e, k=kind: logs.append({"kind": k, "type": "pageerror", "text": str(e)}))
+            watch(page, kind)
             try:
                 open_file(page, name)
                 annotate(page)
@@ -200,13 +235,31 @@ def main():
                 check(f"{kind}_sent_status", len(sent) == 3)
                 toast = page.locator(".da-toast").inner_text() if page.locator(".da-toast").count() else ""
                 check(f"{kind}_no_error_toast", "失败" not in toast and "error" not in toast.lower())
+                # Delivery as the wire shows it: the body's own status line, then the
+                # upload and the prompt parts. The annotated PDF is a file part on
+                # the paged kinds only; the others carry images or nothing.
+                status = " ".join(page.locator(".da-status").all_inner_texts())
+                check(f"{kind}_status_no_warning", "未能随消息发送" not in status and "was not attached" not in status)
+                content = (prompts.get(kind, {}).get("payload", {}).get("args", {}).get("request", {}) or {}).get("content", [])
+                parts = [part.get("type") for part in content if isinstance(part, dict)]
+                text = next((part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text"), "")
+                if kind in ("pdf", "office"):
+                    check(f"{kind}_pdf_uploaded", [u.get("status") for u in uploads.get(kind, [])] == [200])
+                    check(f"{kind}_file_part", parts[:1] == ["file"] and bool(content[0].get("receiptId")))
+                    check(f"{kind}_text_says_attached", "已作为本条消息的附件发送" in text)
+                else:
+                    check(f"{kind}_no_upload", uploads.get(kind, []) == [])
+                    check(f"{kind}_no_file_part", "file" not in parts)
+                    check(f"{kind}_text_says_no_attachment", "附件发送" not in text and "attached to this message" not in text)
+                (ev / f"{kind}-prompt.json").write_text(json.dumps({"parts": parts, "text": text, "uploads": uploads.get(kind, [])}, ensure_ascii=False, indent=2))
                 page.screenshot(path=str(ev / f"{kind}-sent.png"))
                 page.close()
 
                 # A fresh tab in the same context lands on the conversation: assert the message persisted.
                 page2 = ctx.new_page()
                 page2.goto(meta["url"])
-                page2.wait_for_timeout(2200)
+                shell.enter_shell(page2)
+                page2.wait_for_timeout(400)
                 check(f"{kind}_message_delivered", note in page2.locator("body").inner_text())
                 page2.close()
             finally:

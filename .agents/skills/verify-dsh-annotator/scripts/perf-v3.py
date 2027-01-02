@@ -15,6 +15,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import shell
+
 CHROME = os.environ.get("CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 INIT_LONG = """
@@ -97,12 +99,7 @@ OPEN_PROBE = """([selector, trigger]) => {
 
 def open_file(page, meta, name, wait_ms=900):
     page.goto(meta["url"])
-    page.wait_for_timeout(1300)
-    if page.get_by_role("button", name="打开右侧边栏").is_visible():
-        page.get_by_role("button", name="打开右侧边栏").click()
-        page.wait_for_timeout(300)
-    page.get_by_role("button", name="工作区文件").first.click()
-    page.wait_for_timeout(400)
+    shell.enter_shell(page, settle_ms=1300)
     page.get_by_role("button", name=name, exact=True).first.click()
     page.wait_for_selector(".da-root", timeout=15000)
     page.wait_for_timeout(wait_ms)
@@ -264,12 +261,8 @@ def run_draft(browser, meta, runs=5):
                 if with_draft:
                     page.add_init_script("window.localStorage.setItem(%s, %s)" % (json.dumps("dsh-annotator:draft:v1:" + canonical), json.dumps(draft)))
                 page.goto(meta["url"])
-                page.wait_for_timeout(1300)
-                if page.get_by_role("button", name="打开右侧边栏").is_visible():
-                    page.get_by_role("button", name="打开右侧边栏").click()
-                    page.wait_for_timeout(300)
-                page.get_by_role("button", name="工作区文件").first.click()
-                page.wait_for_timeout(400)
+                # The shell entry (first-run gate, workspace choice, sidebar) is not part of the measurement.
+                shell.enter_shell(page, settle_ms=1300)
                 expected = 5 if with_draft else 0
                 started = time.perf_counter()
                 page.get_by_role("button", name="perf-draft.svg", exact=True).first.click()

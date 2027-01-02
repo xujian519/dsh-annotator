@@ -66,15 +66,16 @@ function stubSessions(): { readonly sessions: SessionsLike; readonly prompts: un
   }
 }
 
-/** One upload service stub. */
+/** One upload service stub, taking a Blob the way the shell's service does. */
 function stubUpload(): { readonly fileUpload: FileUploadLike; readonly uploads: string[] } {
   const uploads: string[] = []
   return {
     uploads,
     fileUpload: {
       upload: async (_sessionId, data, name) => {
-        uploads.push(`${name}:${data.byteLength}`)
-        return { ok: true, value: { file: { attachmentId: 'a'.repeat(64), name, bytes: data.byteLength } } }
+        if (!(data instanceof Blob)) throw new Error('cannot get property "remote.fileUploads" without inject')
+        uploads.push(`${name}:${data.size}`)
+        return { ok: true, value: { receiptId: 'receipt-1', file: { attachmentId: 'a'.repeat(64), name, bytes: data.size } } }
       },
     },
   }
@@ -120,7 +121,9 @@ describe('reading the document again', () => {
     const loaded = await seat.load('dsh-resource://file/session/s1/report.pdf', new AbortController().signal)
     expect(loaded.path).toBe('/w/report.pdf')
     expect(loaded.annotation).toBeNull()
-    expect(calls[0]?.url).toContain('/dsh-annotator/annotation?address=')
+    // Document-relative on purpose: the shell serves under `<base href="./">`, so
+    // a root-absolute route would miss a prefix-stripping proxy mount.
+    expect(calls[0]?.url).toMatch(/^dsh-annotator\/annotation\?address=/)
   })
 })
 

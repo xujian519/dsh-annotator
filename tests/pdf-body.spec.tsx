@@ -82,6 +82,8 @@ const seatState = vi.hoisted(() => ({
   loaded: null as { path: string; mediaType: string; sha256: string; annotation: AnnotationDocument | null } | null,
   loadFails: null as unknown,
   saveFails: null as unknown,
+  /** A promise the seat waits on before it records a save, so a save can be held in flight. */
+  saveGate: null as Promise<void> | null,
   sendFails: null as unknown,
   warnings: [] as readonly string[],
   saved: { annotationPath: '/w/report.pdf.annot.json', reviewPath: '/w/report.pdf.annotated.pdf' } as { annotationPath: string; reviewPath: string | null },
@@ -113,6 +115,7 @@ function stubSeat(): DocumentSeat {
     },
     save: async (address, input, bytes) => {
       if (seatState.saveFails !== null) throw seatState.saveFails
+      if (seatState.saveGate !== null) await seatState.saveGate
       seatState.saves.push({ address, input, bytes })
       return seatState.saved
     },
@@ -292,6 +295,7 @@ beforeEach(() => {
   seatState.loaded = null
   seatState.loadFails = null
   seatState.saveFails = null
+  seatState.saveGate = null
   seatState.sendFails = null
   seatState.warnings = []
   seatState.saved = { annotationPath: '/w/report.pdf.annot.json', reviewPath: '/w/report.pdf.annotated.pdf' }
@@ -354,13 +358,13 @@ describe('opening a PDF', () => {
     expect(host.querySelector('.da-placeholder')).toBeNull()
   })
 
-  it('renders nothing, and opens nothing, without bytes or content', async () => {
-    const text = await mount({ content: { kind: 'text' } })
-    expect(text.host.textContent).toContain(zh.pdfRendering)
-    expect(surfaces).toHaveLength(0)
-    expect(runtime.rendered).toEqual([])
+  it('renders nothing, and opens nothing, without content', async () => {
+    // The entry half resolves the owner's content before it reaches this body,
+    // so "no bytes" arrives here as no content at all.
     const none = await mount({ content: undefined })
     expect(none.host.textContent).toContain(zh.pdfRendering)
+    expect(surfaces).toHaveLength(0)
+    expect(runtime.rendered).toEqual([])
   })
 
   it('reports a failed open, measurement, and render', async () => {
@@ -826,8 +830,36 @@ describe('saving the document', () => {
     expect(seatState.saves).toEqual([])
   })
 
+  it('writes once when save is submitted twice before the toolbar can disable itself', async () => {
+    // Two clicks in one tick both reach the handler: React has not rendered the
+    // disabled toolbar yet, so only the in-flight guard keeps the second one out,
+    // and the document is parsed and written by the seat exactly once.
+    let release: (() => void) | undefined
+    seatState.saveGate = new Promise<void>((resolve) => { release = resolve })
+    const { host } = await mount()
+    await edit([mark('m1', 1)])
+    const save = button(host, zh.save)
+    await act(async () => {
+      save.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      save.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      for (let turn = 0; turn < 24; turn += 1) await Promise.resolve()
+    })
+    expect(writer.calls).toHaveLength(1)
+    expect(host.textContent).toContain(zh.saving)
+    seatState.saveGate = null
+    await act(async () => {
+      release?.()
+      for (let turn = 0; turn < 24; turn += 1) await Promise.resolve()
+    })
+    expect(seatState.saves).toHaveLength(1)
+    expect(host.textContent).toContain(`${zh.saved}/w/report.pdf.annotated.pdf`)
+    // Once the write is done the button submits again.
+    await click(button(host, zh.save))
+    expect(seatState.saves).toHaveLength(2)
+  })
+
   it('says so when the document facts are not known yet', async () => {
-    const { host } = await mount({ content: { kind: 'text' } })
+    const { host } = await mount({ content: undefined })
     await click(button(host, zh.save))
     expect(host.textContent).toContain(zh.notReady)
   })

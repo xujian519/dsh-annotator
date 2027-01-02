@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AnnotationMark } from '../src/shared/annotation'
 import { arrowGeometry, curveControl, isStrokeKind, markPathData, textMarkBox } from '../src/client/render'
-import { bytesToDataUrl, composeReviewSvg, rasterizePng } from '../src/client/export'
+import { bytesToDataUrl, composeReviewSvg, rasterizePng, reviewScale } from '../src/client/export'
 import { anchorAtPoint, figureSvgMarkup, parseFigureSvg, svgIntrinsicSize, svgViewBox } from '../src/client/figure-dom'
 import { defined, installDom, stubRasterizer, stubRect } from './dom'
 
@@ -141,6 +141,26 @@ describe('review image', () => {
       [],
     )
     expect(svg).toContain('href="data:image/png;base64,AQID"')
+  })
+
+  it('scales a review image up to a readable long edge, never past twice its own pixels', () => {
+    // A 1920-wide screenshot reaches 2400; a tiny figure stops at double; a long edge already
+    // past 2400 keeps its own pixels.
+    expect(reviewScale(1920, 1080)).toBeCloseTo(1.25, 10)
+    expect(reviewScale(100, 100)).toBe(2)
+    expect(reviewScale(3000, 3000)).toBe(1)
+    expect(reviewScale(595, 842)).toBe(2)
+  })
+
+  it('scales a huge surface down to the pixel budget the model can still read', () => {
+    // A 48-megapixel camera scan: the budget is 16 megapixels, so the long edge ends near 4600.
+    const scan = reviewScale(6000, 8000)
+    expect(scan).toBeCloseTo(Math.sqrt(16_000_000 / (6000 * 8000)), 10)
+    expect(6000 * scan * 8000 * scan).toBeCloseTo(16_000_000, 0)
+    // Just inside the budget, nothing is scaled down.
+    expect(reviewScale(4000, 4000)).toBe(1)
+    // A surface with no area keeps the rule for its long edge instead of dividing by zero.
+    expect(reviewScale(0, 0)).toBe(2)
   })
 
   it('encodes bytes larger than one chunk', () => {

@@ -1,9 +1,19 @@
 /**
  * Reading the shell's Office conversion namespace without making it a hard service.
  *
- * The namespace is registered by the host-side client assembly as `remote:officeKit`.
- * It may be absent from narrow compositions; the annotator keeps mounting and shows
+ * The namespace is registered by the host-side client assembly as a remote
+ * namespace, under a name that changed between host generations: DSH Patent
+ * 0.2.x registers `remote.officeKit`, DSH 0.4 registers `remote:officeKit`. It
+ * may be absent from narrow compositions; the annotator keeps mounting and shows
  * a visible unavailable state instead of silently dropping the Office renderer.
+ *
+ * Both names are read as whole keys through `ctx.get`. Reading the namespace as
+ * a property of the `remote` service (`ctx.get('remote').officeKit`) is gated by
+ * Cordis: property access on a service proxy walks the caller's own fiber chain,
+ * where a sibling plugin's provision is invisible unless it was injected, and
+ * throws `cannot get property "remote.officeKit" without inject`. The whole-key
+ * read goes through the reflect store instead, which answers with the value or
+ * `undefined` and never throws.
  * @module dsh-annotator/client/office-remote
  */
 
@@ -71,8 +81,6 @@ export interface OfficeKitNamespace {
 export interface OfficeContext {
   /** Read one service by name. */
   get(name: string): unknown
-  /** Start a callback once the named services are available. */
-  inject(deps: readonly string[], callback: (scope: OfficeLookup) => void): unknown
 }
 
 /** Service lookup available inside an injected callback. */
@@ -81,20 +89,67 @@ export interface OfficeLookup {
   get(name: string): unknown
 }
 
+/** The names the conversion namespace is registered under, oldest host first. */
+const OFFICE_KIT_KEYS: readonly string[] = ['remote:officeKit', 'remote.officeKit']
+
+/** Find the conversion namespace under either host generation's name. */
+function lookup(source: OfficeLookup): OfficeKitNamespace | undefined {
+  for (const key of OFFICE_KIT_KEYS) {
+    const found = source.get(key) as OfficeKitNamespace | undefined
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+/** What a failed conversion turned out to be, in terms the body can explain. */
+export type OfficeFailureKind =
+  | 'unavailable'
+  | 'busy'
+  | 'timeout'
+  | 'too-large'
+  | 'invalid'
+  | 'changed'
+  | 'failed'
+
+/** `details.reason` values a `document-render/failed` answer carries, mapped to what they mean. */
+const REASON_KINDS: Readonly<Record<string, OfficeFailureKind>> = {
+  unavailable: 'unavailable',
+  busy: 'busy',
+  timeout: 'timeout',
+  'input-too-large': 'too-large',
+  'output-too-large': 'too-large',
+  'invalid-document': 'invalid',
+  'unsupported-format': 'invalid',
+  'source-changed': 'changed',
+}
+
+/** Codes that mean the namespace itself cannot be reached right now. */
+const UNAVAILABLE_CODES: ReadonlySet<string> = new Set(['unavailable', 'gateway/invocation-unavailable', 'gateway/service-unavailable'])
+
+/**
+ * Classify one failed conversion.
+ *
+ * The host wraps every converter fault as `document-render/failed` and names
+ * the cause in `details.reason`; a missing converter, a full queue and a
+ * timeout are all the same code, so the reason is what tells them apart.
+ * @param error - the failure the remote or this plugin's lookup reported.
+ * @returns the kind of failure, `failed` when the host gave nothing specific.
+ */
+export function classifyOfficeFailure(error: OfficeRenderFailure): OfficeFailureKind {
+  if (UNAVAILABLE_CODES.has(error.code)) return 'unavailable'
+  if (error.code === 'document-render/failed') {
+    const reason = error.details?.reason
+    if (reason !== undefined && reason in REASON_KINDS) return REASON_KINDS[reason] as OfficeFailureKind
+  }
+  return 'failed'
+}
+
 /** Convert one Office source through whatever namespace the composition provides. */
 export type OfficeRender = (
   sessionId: string,
   path: string,
   signal?: AbortSignal,
 ) => Promise<OfficeRenderResult>
-
-/** Find the conversion namespace directly or under the `remote` service. */
-function lookup(source: OfficeLookup): OfficeKitNamespace | undefined {
-  const direct = source.get('remote:officeKit') as OfficeKitNamespace | undefined
-  if (direct !== undefined) return direct
-  const remote = source.get('remote') as { readonly officeKit?: OfficeKitNamespace } | undefined
-  return remote?.officeKit
-}
 
 /**
  * Whether the host rejected our location object only because its older `render`
@@ -110,16 +165,16 @@ function rejectsLocationAsPath(error: OfficeRenderFailure): boolean {
 
 /**
  * Create the conversion callback one Office body calls.
- * @param ctx - client context carrying `get` and `inject`.
+ *
+ * The namespace is looked up when a document is opened, not when the plugin
+ * mounts: the remote assembly may register it after this plugin, and a lookup
+ * at call time needs no inject scope to see it.
+ * @param ctx - client context carrying `get`.
  * @returns the conversion callback, reporting `unavailable` when no namespace exists.
  */
 export function createOfficeRender(ctx: OfficeContext): OfficeRender {
-  let officeKit = lookup(ctx)
-  ctx.inject(['remote', 'remote:officeKit'], (scope) => {
-    officeKit = lookup(scope) ?? officeKit
-  })
   return async (sessionId, path, signal) => {
-    officeKit ??= lookup(ctx)
+    const officeKit = lookup(ctx)
     if (officeKit === undefined) {
       return { ok: false, error: { code: 'unavailable', message: 'Office conversion is unavailable' } }
     }

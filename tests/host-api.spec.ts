@@ -70,7 +70,7 @@ describe('reading a saved annotation', () => {
       sha256: 'a'.repeat(64),
       annotation: document_,
     })
-    expect(calls[0]?.url).toContain('/dsh-annotator/annotation?address=')
+    expect(calls[0]?.url).toMatch(/^dsh-annotator\/annotation\?address=/)
     expect(calls[0]?.url).toContain('dsh-resource%3A%2F%2Ffile%2Fsession%2Fs1%2Ffig1.svg')
     expect(calls[0]?.init?.headers).toEqual({ 'x-dsh-annotator': '1' })
     expect(calls[0]?.init?.signal).toBe(signal)

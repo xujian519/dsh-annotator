@@ -12,13 +12,14 @@ PerformanceObserver('longtask') from navigation start.
 import argparse
 import json
 import os
-import re
 import statistics
 import sys
 import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+
+import shell
 
 CHROME = os.environ.get(
     "CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -58,15 +59,15 @@ def main() -> None:
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.add_init_script(INIT_LONGTASKS)
             page.goto(meta["url"])
-            page.wait_for_timeout(1200)
-            page.get_by_role("button", name="打开右侧边栏").click()
-            page.wait_for_timeout(250)
-            page.get_by_role("button", name=re.compile("工作区文件")).click()
-            page.wait_for_timeout(350)
+            # The shell entry (first-run gate, workspace choice, sidebar) is not part of the measurement.
+            shell.enter_shell(page, settle_ms=1200)
             page.evaluate("() => { window.__vaLongTasks = [] }")
             started = time.perf_counter()
             page.get_by_role("button", name=args.file, exact=True).click()
-            page.wait_for_selector(".da-root", timeout=15000)
+            # Not wait_for_selector: Playwright 1.56 polls a selector at 0/20/50/100/100/500 ms
+            # and then every 500 ms, so a root appearing between 270 and 770 ms is only seen at
+            # ~770 ms. Frame polling sees it within a frame; the open time must not inherit the backoff.
+            page.wait_for_function("() => document.querySelector('.da-root') !== null", timeout=15000)
             page.wait_for_function(
                 "() => { const el = document.querySelector('.da-root'); return el && el.getBoundingClientRect().height > 100 }",
                 timeout=15000,

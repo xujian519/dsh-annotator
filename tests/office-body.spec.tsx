@@ -206,6 +206,44 @@ describe('OfficeAnnotatorBody', () => {
     expect(host?.textContent).toContain(`${zh.officeFailed}document-render/failed`)
   })
 
+  it('explains the converter faults the host wraps under document-render/failed by their reason', async () => {
+    // A full queue and a missing converter share one code on the host; the body
+    // tells them apart from `details.reason`, and only the missing one is the
+    // "switch back to the built-in preview" state.
+    const cases: readonly (readonly [string, string])[] = [
+      ['busy', zh.officeBusy],
+      ['timeout', zh.officeTimeout],
+      ['input-too-large', zh.officeTooLarge],
+      ['unsupported-format', zh.officeInvalid],
+      ['source-changed', zh.officeChanged],
+    ]
+    for (const [reason, copy] of cases) {
+      act(() => { root?.unmount() })
+      const req = request()
+      const renderOffice = vi.fn(async (): Promise<OfficeRenderResult> => ({
+        ok: false,
+        error: { code: 'document-render/failed', message: 'wrapped', details: { reason } },
+      }))
+      await mount(props({ content: { kind: 'renderer', ...req } as unknown as OfficeBodyProps['content'], renderOffice }))
+      await settle()
+      expect(host?.textContent).toContain(copy)
+      expect(host?.textContent).not.toContain('wrapped')
+      expect(req.failed).toHaveBeenCalledTimes(1)
+    }
+    act(() => { root?.unmount() })
+    const missing = request()
+    await mount(props({
+      content: { kind: 'renderer', ...missing } as unknown as OfficeBodyProps['content'],
+      renderOffice: vi.fn(async (): Promise<OfficeRenderResult> => ({
+        ok: false,
+        error: { code: 'document-render/failed', message: 'wrapped', details: { reason: 'unavailable' } },
+      })),
+    }))
+    await settle()
+    expect(host?.textContent).toContain(zh.officeUnavailable)
+    expect(host?.textContent).not.toContain(zh.officeFailed)
+  })
+
   it('turns a thrown Error and a thrown string into visible failures', async () => {
     const first = request()
     await mount(props({

@@ -221,7 +221,7 @@ export const STYLES = `
 .da-pdf>.da-toolbar .da-spacer{flex:1 1 auto}
 .da-pdf>.da-root{flex:1 1 auto;height:auto;min-height:0}
 .da-placeholder{flex:1 1 auto;min-height:0;background:var(--dsw-alias-bg-document-preview,transparent)}
-.da-office-failed{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px}
+.da-office-failed,.da-chunk-failed{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px}
 /* Outward review-sheet preview modal */
 .da-review-btn{width:auto;padding:0 7px;gap:4px}
 .da-review-label{font-size:11.5px;font-weight:500;white-space:nowrap}

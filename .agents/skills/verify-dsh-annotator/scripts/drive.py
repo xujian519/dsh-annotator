@@ -12,13 +12,14 @@ Scenarios:
 import argparse
 import json
 import os
-import re
 import struct
 import sys
 import zlib
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+
+import shell
 
 CHROME = os.environ.get(
     "CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -50,10 +51,8 @@ def load_meta(run_id: str) -> dict:
 
 
 def open_workspace_file(page, name: str) -> None:
-    page.get_by_role("button", name="打开右侧边栏").click()
-    page.wait_for_timeout(300)
-    page.get_by_role("button", name=re.compile("工作区文件")).click()
-    page.wait_for_timeout(400)
+    """Enter the shell (either host generation), then click the file in the tree."""
+    shell.enter_shell(page)
     page.get_by_role("button", name=name, exact=True).first.click()
     page.wait_for_selector(".da-root", timeout=15000)
     page.wait_for_timeout(600)
@@ -103,7 +102,6 @@ def scenario_smoke(run_id: str, meta: dict) -> dict:
         page.on("console", lambda m: logs.append({"type": m.type, "text": m.text}))
         page.on("pageerror", lambda e: logs.append({"type": "pageerror", "text": str(e)}))
         page.goto(meta["url"])
-        page.wait_for_timeout(1800)
         open_workspace_file(page, "smoke.png")
         draw_arrow(page)
         page.screenshot(path=str(evidence / "smoke-arrow.png"))

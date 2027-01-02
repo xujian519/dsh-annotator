@@ -47,6 +47,23 @@ const ASSET_KINDS: readonly (readonly [string, string])[] = [
   ['wasmUrl', 'wasm'],
 ]
 
+/**
+ * The wasm modules PDF.js's worker asks for by name, and the ones in its data directory it
+ * cannot ask for in this chunk. The worker loads `wasmUrl + name` only from its image decoder
+ * classes, whose names are fixed when PDF.js is built; `quickjs-eval.*` is the interpreter
+ * behind `enableScripting`, which only the scripting agent (`pdf.script.mjs`) loads, and this
+ * plugin never enables scripting. Together the two lists must name every module the directory
+ * ships: a PDF.js upgrade that adds one fails the build until it is classified here.
+ */
+const WASM_ASSETS: readonly string[] = [
+  'jbig2.wasm',
+  'jbig2_nowasm_fallback.js',
+  'openjpeg.wasm',
+  'openjpeg_nowasm_fallback.js',
+  'qcms_bg.wasm',
+]
+const WASM_UNUSED: readonly string[] = ['quickjs-eval.js', 'quickjs-eval.wasm']
+
 const require = createRequire(import.meta.url)
 
 /** The installed PDF.js package root. */
@@ -134,12 +151,41 @@ function bundledLicenceBanner(): string {
   return blocks.join('\n\n')
 }
 
+/**
+ * The data files of one PDF.js directory the chunk carries.
+ *
+ * The CMap and standard-font directories go in whole: which ones a document needs is only known
+ * when it opens, and a CJK patent is the normal case here. The wasm directory is narrowed to the
+ * modules the worker can name, once the reader and the worker this chunk bundles are confirmed
+ * not to name the rest.
+ *
+ * @param directory - the PDF.js data directory.
+ * @returns the file names to inline.
+ * @throws {Error} when the wasm directory ships a module neither list classifies, or when the
+ *   bundled PDF.js code starts naming a module this build drops.
+ */
+function pdfAssetNames(directory: string): string[] {
+  const present = readdirSync(join(pdfRoot(), directory)).filter(name => !name.startsWith('LICENSE'))
+  if (directory !== 'wasm') return present
+  const unclassified = present.filter(name => !WASM_ASSETS.includes(name) && !WASM_UNUSED.includes(name))
+  if (unclassified.length > 0) {
+    throw new Error(`client bundle: pdfjs-dist/wasm ships modules this build has not classified: ${unclassified.join(', ')}`)
+  }
+  const bundled = ['pdfjs-dist', 'pdfjs-dist/build/pdf.worker.min.mjs']
+    .map(specifier => readFileSync(require.resolve(specifier), 'utf8'))
+    .join('\n')
+  const named = WASM_UNUSED.filter(name => bundled.includes(name.slice(0, name.indexOf('.'))))
+  if (named.length > 0) {
+    throw new Error(`client bundle: the bundled PDF.js names ${named.join(', ')}; stop dropping it`)
+  }
+  return present.filter(name => WASM_ASSETS.includes(name))
+}
+
 /** Base64 of every CMap, standard font and wasm module, keyed by the option that reads it. */
 function pdfAssets(): string {
   const root = pdfRoot()
   return JSON.stringify(Object.fromEntries(ASSET_KINDS.map(([kind, directory]) => [kind, Object.fromEntries(
-    readdirSync(join(root, directory))
-      .filter(name => !name.startsWith('LICENSE'))
+    pdfAssetNames(directory)
       .sort()
       .map(name => [name, readFileSync(join(root, directory, name)).toString('base64')]),
   )])))
