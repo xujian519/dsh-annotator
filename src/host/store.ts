@@ -8,9 +8,11 @@
  * half-written document.
  * @module dsh-annotator/host/store
  */
-import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import {
   ANCHOR_KINDS,
   ANNOTATION_VERSION,
@@ -71,10 +73,90 @@ export const MAX_DIAGNOSTIC_CHARS = 120
 /** Kinds a mark may declare. */
 const MARK_KINDS: readonly MarkKind[] = ['arrow', 'rect', 'ellipse', 'pen', 'text', 'highlight', 'mask']
 
-/** Content hash of one file. */
+/** Rename failures Windows reports while another process briefly holds the target open. */
+const WINDOWS_TRANSIENT_RENAME_ERRORS: ReadonlySet<string> = new Set(['EACCES', 'EBUSY', 'EPERM'])
+const RENAME_RETRY_INITIAL_MS = 20
+const RENAME_RETRY_MAX_MS = 200
+const RENAME_RETRY_LIMIT = 8
+
+/**
+ * Content hash of one file, read in chunks: a long PDF or Office document never
+ * has to sit whole in memory just to be fingerprinted.
+ * @param path - the figure to hash.
+ * @returns the lowercase hex SHA-256 of the file's bytes.
+ */
 export async function fileDigest(path: string): Promise<string> {
-  const bytes = await readFile(path)
-  return createHash('sha256').update(bytes).digest('hex')
+  const hash = createHash('sha256')
+  const chunks: AsyncIterable<Buffer> = createReadStream(path)
+  for await (const chunk of chunks) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+/** Whether the platform reported a rename another process is only holding up for a moment. */
+function isTransientWindowsRenameError(error: unknown): boolean {
+  if (process.platform !== 'win32') return false
+  const code = (error as NodeJS.ErrnoException).code
+  return code !== undefined && WINDOWS_TRANSIENT_RENAME_ERRORS.has(code)
+}
+
+/**
+ * Rename the sibling over the target, retrying only the failures Windows reports while a
+ * scanner or indexer briefly holds the target: the delay doubles from {@link RENAME_RETRY_INITIAL_MS}
+ * to {@link RENAME_RETRY_MAX_MS}, for at most {@link RENAME_RETRY_LIMIT} retries.
+ * @param temporary - the written and flushed sibling.
+ * @param target - the sidecar path.
+ * @throws the failure of the last rename attempt.
+ */
+async function renameWithRetry(temporary: string, target: string): Promise<void> {
+  let delay = RENAME_RETRY_INITIAL_MS
+  let attempt = 0
+  let failure = await attemptRename(temporary, target)
+  while (failure !== undefined && isTransientWindowsRenameError(failure) && attempt < RENAME_RETRY_LIMIT) {
+    await wait(delay)
+    delay = Math.min(delay * 2, RENAME_RETRY_MAX_MS)
+    attempt += 1
+    failure = await attemptRename(temporary, target)
+  }
+  if (failure !== undefined) throw failure
+}
+
+/** Rename once, answering the failure instead of throwing it, so the retry loop can look at it. */
+async function attemptRename(temporary: string, target: string): Promise<unknown> {
+  try {
+    await rename(temporary, target)
+    return undefined
+  } catch (error) {
+    return error
+  }
+}
+
+/**
+ * Replace `target` with `content` so a reader sees either the old bytes or the new ones, never half.
+ *
+ * The content goes to a random-suffix sibling opened with exclusive create, so two writers of one
+ * figure never share a temporary file and a symlink planted at the temp path is refused; the file is
+ * flushed to disk before the rename publishes it, so a crash leaves no truncated sidecar. Windows
+ * renames fail transiently while a scanner or indexer holds the target, so those are retried for a
+ * bounded time. On any other failure the sibling is removed and the failure is the one reported.
+ * @param target - the sidecar path `sidecarPaths` derived.
+ * @param content - the complete next content.
+ */
+async function replaceFile(target: string, content: string | Uint8Array): Promise<void> {
+  const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    const handle = await open(temporary, 'wx')
+    try {
+      await handle.writeFile(content)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await renameWithRetry(temporary, target)
+  } catch (error) {
+    // The write failure is the one reported; a failed cleanup must not replace it.
+    await rm(temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 /**
@@ -557,12 +639,8 @@ export async function writeAnnotation(
     throw new Error(`a ${reviewFileExtension(figurePath)} review artifact cannot be written from ${review.kind} bytes`)
   }
   await mkdir(dirname(paths.annotation), { recursive: true })
-  const temporary = `${paths.annotation}.tmp-${process.pid}-${Date.now()}`
-  await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
-  await rename(temporary, paths.annotation)
+  await replaceFile(paths.annotation, `${JSON.stringify(document, null, 2)}\n`)
   if (review === undefined) return { paths, wroteReview: false }
-  const reviewTemporary = `${paths.review}.tmp-${process.pid}-${Date.now()}`
-  await writeFile(reviewTemporary, review.bytes)
-  await rename(reviewTemporary, paths.review)
+  await replaceFile(paths.review, review.bytes)
   return { paths, wroteReview: true }
 }

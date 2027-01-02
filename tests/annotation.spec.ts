@@ -1,8 +1,10 @@
 /** The stored annotation document: validation, sidecar round trip, and the model-facing summary. */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmod, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnnotationDocument, AnnotationMark, MarkKind } from '../src/shared/annotation'
 import {
   ANNOTATION_VERSION,
@@ -22,8 +24,19 @@ import {
   nativeObjName,
   pageFileSuffix,
 } from '../src/shared/annotation'
-import { readAnnotation, readAnnotationDocument, writeAnnotation } from '../src/host/store'
+import { fileDigest, readAnnotation, readAnnotationDocument, writeAnnotation } from '../src/host/store'
 import { defined } from './dom'
+
+// The rename, the cleanup and the retry delay are the boundaries the atomic replace leans on;
+// each test decides how they behave, and everything else stays the real filesystem.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, rename: vi.fn(actual.rename), rm: vi.fn(actual.rm) }
+})
+vi.mock('node:timers/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:timers/promises')>()
+  return { ...actual, setTimeout: vi.fn(actual.setTimeout) }
+})
 
 const document_: AnnotationDocument = {
   version: ANNOTATION_VERSION,
@@ -452,6 +465,147 @@ describe('sidecar round trip', () => {
     await writeFile(figure, '<svg/>')
     await writeFile(join(directory, 'fig3.svg.annot.json'), `{"pad":"${'x'.repeat(5 * 1024 * 1024)}"}`)
     expect(await readAnnotation(figure)).toBeNull()
+  })
+})
+
+describe('digesting a figure', () => {
+  let directory: string
+  beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), 'dsh-annotator-digest-')) })
+  afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
+
+  it('hashes the whole file, past one read chunk', async () => {
+    const figure = join(directory, 'big.pdf')
+    // Several megabytes: many 64 KiB reads, assembled into one digest.
+    const bytes = randomBytes(3 * 1024 * 1024)
+    await writeFile(figure, bytes)
+    expect(await fileDigest(figure)).toBe(createHash('sha256').update(bytes).digest('hex'))
+  })
+
+  it('rejects for a figure that cannot be read', async () => {
+    await expect(fileDigest(join(directory, 'missing.pdf'))).rejects.toThrow('ENOENT')
+  })
+})
+
+describe('the atomic replace behind a save', () => {
+  let directory: string
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'dsh-annotator-atomic-'))
+    // The backoff is asserted by the delays asked for, not waited out.
+    vi.mocked(delay).mockImplementation(async () => undefined)
+  })
+  afterEach(async () => {
+    vi.mocked(rename).mockReset()
+    vi.mocked(rm).mockReset()
+    vi.mocked(delay).mockReset()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  /** Run `body` with the process reporting Windows, and put the platform back afterwards. */
+  async function onWindows(body: () => Promise<void>): Promise<void> {
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      await body()
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(process, 'platform', descriptor)
+    }
+  }
+
+  /** A filesystem failure carrying only a code. */
+  function failure(code: string): NodeJS.ErrnoException {
+    return Object.assign(new Error(`${code}: something held the file`), { code })
+  }
+
+  /** What a directory holds, sorted so a comparison does not depend on the filesystem. */
+  async function entries(): Promise<string[]> {
+    return [...await readdir(directory)].sort()
+  }
+
+  it('leaves no temporary sibling once both files are written', async () => {
+    const figure = join(directory, 'fig1.svg')
+    await writeFile(figure, '<svg/>')
+    await writeAnnotation(figure, document_, { kind: 'image', bytes: new Uint8Array([1]) })
+    expect(await entries()).toEqual(['fig1.svg', 'fig1.svg.annot.json', 'fig1.svg.annotated.png'])
+  })
+
+  it('retries a rename Windows only held up for a moment, backing off as it goes', async () => {
+    await onWindows(async () => {
+      const figure = join(directory, 'fig1.svg')
+      await writeFile(figure, '<svg/>')
+      vi.mocked(rename)
+        .mockRejectedValueOnce(failure('EPERM'))
+        .mockRejectedValueOnce(failure('EBUSY'))
+      await writeAnnotation(figure, document_)
+      expect(vi.mocked(delay).mock.calls.map(call => call[0])).toEqual([20, 40])
+      expect((await readAnnotation(figure))?.summary).toBe('五处问题')
+      expect(await entries()).toEqual(['fig1.svg', 'fig1.svg.annot.json'])
+    })
+  })
+
+  it('gives up after the bounded retries, removes the sibling, and keeps the old sidecar', async () => {
+    await onWindows(async () => {
+      const figure = join(directory, 'fig1.svg')
+      await writeFile(figure, '<svg/>')
+      await writeAnnotation(figure, document_)
+      vi.mocked(rename).mockReset()
+      vi.mocked(rename).mockRejectedValue(failure('EPERM'))
+      await expect(writeAnnotation(figure, { ...document_, summary: '改过了' })).rejects.toThrow('EPERM')
+      expect(vi.mocked(delay).mock.calls.map(call => call[0])).toEqual([20, 40, 80, 160, 200, 200, 200, 200])
+      expect((await readAnnotation(figure))?.summary).toBe('五处问题')
+      expect(await entries()).toEqual(['fig1.svg', 'fig1.svg.annot.json'])
+    })
+  })
+
+  it('does not retry a rename that would fail for good on any platform', async () => {
+    await onWindows(async () => {
+      const figure = join(directory, 'fig1.svg')
+      await writeFile(figure, '<svg/>')
+      vi.mocked(rename).mockRejectedValue(failure('EIO'))
+      await expect(writeAnnotation(figure, document_)).rejects.toThrow('EIO')
+      expect(vi.mocked(delay)).not.toHaveBeenCalled()
+      expect(await entries()).toEqual(['fig1.svg'])
+    })
+  })
+
+  it('does not retry a rename whose failure names no code at all', async () => {
+    await onWindows(async () => {
+      const figure = join(directory, 'fig1.svg')
+      await writeFile(figure, '<svg/>')
+      vi.mocked(rename).mockRejectedValue(new Error('renamed by someone else'))
+      await expect(writeAnnotation(figure, document_)).rejects.toThrow('renamed by someone else')
+      expect(vi.mocked(delay)).not.toHaveBeenCalled()
+      expect(await entries()).toEqual(['fig1.svg'])
+    })
+  })
+
+  it('does not treat a Windows-only code as transient on another platform', async () => {
+    const figure = join(directory, 'fig1.svg')
+    await writeFile(figure, '<svg/>')
+    vi.mocked(rename).mockRejectedValue(failure('EPERM'))
+    await expect(writeAnnotation(figure, document_)).rejects.toThrow('EPERM')
+    expect(vi.mocked(delay)).not.toHaveBeenCalled()
+    expect(await entries()).toEqual(['fig1.svg'])
+  })
+
+  it('reports the rename failure even when the sibling cannot be removed', async () => {
+    const figure = join(directory, 'fig1.svg')
+    await writeFile(figure, '<svg/>')
+    vi.mocked(rename).mockRejectedValue(failure('EIO'))
+    vi.mocked(rm).mockRejectedValue(failure('EACCES'))
+    await expect(writeAnnotation(figure, document_)).rejects.toThrow('EIO')
+    expect(vi.mocked(rm)).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a refused write and leaves the directory as it was', async () => {
+    const figure = join(directory, 'fig1.svg')
+    await writeFile(figure, '<svg/>')
+    await chmod(directory, 0o500)
+    try {
+      await expect(writeAnnotation(figure, document_)).rejects.toThrow('EACCES')
+    } finally {
+      await chmod(directory, 0o700)
+    }
+    expect(await entries()).toEqual(['fig1.svg'])
   })
 })
 

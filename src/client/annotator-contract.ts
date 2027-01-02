@@ -10,12 +10,26 @@ import type { AnnotationMark, MarkAnchor } from '../shared/annotation'
 import { fallbackTranslate } from './locales'
 import type { SessionsLike } from './session'
 
-/** Bytes-or-nothing content the document owner delivers. */
+/**
+ * Bytes-or-nothing content the document owner delivers.
+ *
+ * `data` is whatever the host generation hands over: native bytes on DSH Patent
+ * 0.2, a `Blob` on DSH 0.4.1 and later. A body never reads it directly; it reads
+ * what {@link useDocumentBytes} resolved it to.
+ */
 export interface BodyContent {
   /** Kind of content the owner produced. */
   readonly kind: string
   /** Complete file bytes, for a `bytes-complete` renderer. */
-  readonly data?: Uint8Array<ArrayBuffer>
+  readonly data?: Uint8Array<ArrayBuffer> | Blob
+}
+
+/** Content whose bytes are native already, whatever the host delivered. */
+export interface BytesContent {
+  /** Always `bytes`. */
+  readonly kind: 'bytes'
+  /** The complete file bytes. */
+  readonly data: Uint8Array<ArrayBuffer>
 }
 
 /** Values interpolated into one copy string. */

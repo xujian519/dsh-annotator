@@ -214,8 +214,10 @@ describe('browser entry', () => {
     }))
     const stub = stubContext({ localeId: 'en-US', officeKit: { render } })
     apply(stub.ctx)
-    expect(stub.injectCalls).toHaveLength(1)
-    expect(stub.injectCalls[0]?.deps).toEqual(['remote', 'remote:officeKit'])
+    // The namespace is read when a document opens, through `get` by its whole
+    // key; no inject scope is opened for it, so a host that never registers the
+    // 0.4-style name leaves nothing pending.
+    expect(stub.injectCalls).toHaveLength(0)
     const factory = stub.slots[3]?.options['inject'] as (id: unknown) => {
       AnnotatorBody: unknown
       seat: Record<string, unknown>

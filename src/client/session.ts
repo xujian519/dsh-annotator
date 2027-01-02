@@ -46,15 +46,31 @@ export interface FileAttachmentRefLike {
   readonly bytes: number;
 }
 
-/** The client upload service slice this module calls. */
+/**
+ * The client upload service slice this module calls.
+ *
+ * The bytes go up as a `Blob`, never as a `Uint8Array`. The shell's upload
+ * service sends a `Uint8Array` through `this.ctx.remote`, and the context a
+ * method sees is the caller's: reached from a plugin that does not inject
+ * `remote`, that access is refused (`cannot get property "remote.fileUploads"
+ * without inject` on DSH Patent). A `Blob` takes the service's own streaming
+ * route, which touches no context at all.
+ */
 export interface FileUploadLike {
   upload(
     sessionId: string,
-    data: Uint8Array,
+    data: Blob,
     name: string,
     signal?: AbortSignal,
   ): Promise<
-    | { readonly ok: true; readonly value: { readonly file: FileAttachmentRefLike } }
+    | {
+      readonly ok: true
+      readonly value: {
+        readonly file: FileAttachmentRefLike
+        /** Receipt the session's prompt names this upload by; the Host resolves it against its staged uploads. */
+        readonly receiptId: string
+      }
+    }
     | { readonly ok: false; readonly error: { readonly message?: string } }
   >
 }
@@ -106,6 +122,7 @@ export interface DeliveryInput {
  * @param paths - sidecar paths the Host wrote.
  * @param locale - message language.
  * @param includeDiagnostics - whether element diagnostics are appended to each mark.
+ * @param attached - whether the annotated PDF travelled with this message; the text says so only when it did.
  * @returns the message text.
  */
 export function buildAnnotationMessage(
@@ -113,6 +130,7 @@ export function buildAnnotationMessage(
   paths: DeliveredPaths,
   locale: SummaryLocale,
   includeDiagnostics = false,
+  attached = true,
 ): string {
   const zh = locale === 'zh'
   const { figure, marks } = document
@@ -151,7 +169,9 @@ export function buildAnnotationMessage(
     ...(paths.reviewPath === null
       ? []
       : [paged
-        ? (zh ? `带批注 PDF：${paths.reviewPath}（已作为本条消息的附件发送）` : `annotated PDF: ${paths.reviewPath} (attached to this message)`)
+        ? (attached
+          ? (zh ? `带批注 PDF：${paths.reviewPath}（已作为本条消息的附件发送）` : `annotated PDF: ${paths.reviewPath} (attached to this message)`)
+          : (zh ? `带批注 PDF：${paths.reviewPath}（未随消息附上，请按此路径打开）` : `annotated PDF: ${paths.reviewPath} (not attached to this message; open it from this path)`))
         : (zh ? `标注图：${paths.reviewPath}` : `annotated image: ${paths.reviewPath}`)]),
   ]
   const summary = document.summary !== undefined && document.summary.trim() !== ''
@@ -196,6 +216,8 @@ async function encodePng(blob: Blob): Promise<string> {
 interface Attachment {
   /** The bytes the session receives. */
   readonly bytes: Uint8Array
+  /** Media type the upload is declared with. */
+  readonly mediaType: string
   /** File name the store keeps. */
   readonly name: string
   /** What a warning calls this attachment, in both languages. */
@@ -228,8 +250,9 @@ interface AttachInput {
  * warning and the message still goes out with its text.
  *
  * @param input - the upload seats, the parts being built, and the file.
+ * @returns whether a file part now travels with the message.
  */
-async function attachFile(input: AttachInput): Promise<void> {
+async function attachFile(input: AttachInput): Promise<boolean> {
   const { zh } = input
   const { noun } = input.attachment
   const fileUpload = input.fileUpload
@@ -237,23 +260,33 @@ async function attachFile(input: AttachInput): Promise<void> {
     input.warnings.push(zh
       ? `本次组合没有附件服务，${noun.zh}未随消息发送。`
       : `This composition has no upload service, so the ${noun.en} was not attached.`)
-    return
+    return false
   }
   if (input.session?.address !== undefined) {
     input.warnings.push(zh
       ? `当前会话是子会话，不接受文件附件，${noun.zh}未随消息发送。`
       : `This session is a subagent continuation and takes no file attachments, so the ${noun.en} was not attached.`)
-    return
+    return false
   }
   try {
-    const uploaded = await fileUpload.upload(input.sessionId, input.attachment.bytes, input.attachment.name)
+    const uploaded = await fileUpload.upload(
+      input.sessionId,
+      new Blob([input.attachment.bytes], { type: input.attachment.mediaType }),
+      input.attachment.name,
+    )
     if (!uploaded.ok) throw new Error(uploaded.error.message ?? 'the upload was refused')
-    input.content.push({ type: 'file', attachment: uploaded.value.file })
+    // The prompt's file part carries the upload receipt, not the stored file:
+    // the Host stages every receipt before the message is accepted, and refuses
+    // the whole prompt (`session/attachment-invalid`) when a file part names
+    // anything else. The attachment id stays in `receiptId`'s shadow on purpose.
+    input.content.push({ type: 'file', receiptId: uploaded.value.receiptId })
+    return true
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     input.warnings.push(zh
       ? `${noun.zh}未能随消息发送：${reason}`
       : `The ${noun.en} was not attached: ${reason}`)
+    return false
   }
 }
 
@@ -263,26 +296,27 @@ async function attachFile(input: AttachInput): Promise<void> {
  * @param session - the live session face, when one is bound.
  * @param content - parts being built, appended to when the file was attached.
  * @param warnings - warnings being collected.
+ * @returns whether a file part now travels with the message.
  */
 async function attachAnnotatedPdf(
   input: DeliveryInput,
   session: SessionFaceLike | undefined,
   content: unknown[],
   warnings: string[],
-): Promise<void> {
+): Promise<boolean> {
   const bytes = input.annotatedPdf
-  if (bytes === undefined) return
+  if (bytes === undefined) return false
   const name = input.paths.reviewPath === null
     ? `${baseNameOf(input.document.figure.path)}.annotated.pdf`
     : baseNameOf(input.paths.reviewPath)
-  await attachFile({
+  return await attachFile({
     fileUpload: input.fileUpload,
     session,
     sessionId: input.sessionId,
     content,
     warnings,
     zh: input.locale === 'zh',
-    attachment: { bytes, name, noun: { zh: '带批注 PDF', en: 'annotated PDF' } },
+    attachment: { bytes, mediaType: 'application/pdf', name, noun: { zh: '带批注 PDF', en: 'annotated PDF' } },
   })
 }
 
@@ -323,7 +357,7 @@ export async function deliverAnnotation(input: DeliveryInput): Promise<readonly 
   const content: unknown[] = []
   const live = input.sessions.scope(input.sessionId)
   const session = live === undefined ? undefined : input.sessions.sessionOf(live)
-  await attachAnnotatedPdf(input, session, content, warnings)
+  const attached = await attachAnnotatedPdf(input, session, content, warnings)
   const shown = input.pageImages.slice(0, MAX_PAGE_IMAGES)
   const paged = input.document.figure.pageCount !== undefined
   for (const entry of shown) {
@@ -338,7 +372,7 @@ export async function deliverAnnotation(input: DeliveryInput): Promise<readonly 
     const hidden = input.pageImages.length - shown.length
     warnings.push(zh ? `另有 ${hidden} 页标注未附图，请看带批注 PDF。` : `${hidden} more annotated pages are not attached as images; see the annotated PDF.`)
   }
-  content.push({ type: 'text', text: buildAnnotationMessage(input.document, input.paths, input.locale, input.includeDiagnostics) })
+  content.push({ type: 'text', text: buildAnnotationMessage(input.document, input.paths, input.locale, input.includeDiagnostics, attached) })
   await promptSession(input.sessions, input.sessionId, session, content, 'the session refused the annotation message')
   return warnings
 }

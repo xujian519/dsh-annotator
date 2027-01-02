@@ -79,19 +79,22 @@ function blobOf(bytes = 3): Blob {
   return new Blob([new Uint8Array(bytes).fill(1)], { type: 'image/png' })
 }
 
-/** One upload service stub. */
+/** One upload service stub, branching the way the shell's does. */
 function stubUpload(outcome: 'ok' | 'refused' | 'throws' | 'missing' = 'ok'): {
   readonly fileUpload: FileUploadLike | undefined
-  readonly uploads: { readonly sessionId: string; readonly bytes: number; readonly name: string }[]
+  readonly uploads: { readonly sessionId: string; readonly bytes: number; readonly name: string; readonly type: string }[]
 } {
-  const uploads: { sessionId: string; bytes: number; name: string }[] = []
+  const uploads: { sessionId: string; bytes: number; name: string; type: string }[] = []
   if (outcome === 'missing') return { fileUpload: undefined, uploads }
   const fileUpload: FileUploadLike = {
     upload: async (sessionId, data, name) => {
-      uploads.push({ sessionId, bytes: data.byteLength, name })
+      // Same shape as the real service: bytes go out as a Blob through its own
+      // streaming route; a Uint8Array would be sent through the caller's context.
+      if (!(data instanceof Blob)) throw new Error('cannot get property "remote.fileUploads" without inject')
+      uploads.push({ sessionId, bytes: data.size, name, type: data.type })
       if (outcome === 'throws') throw new Error('upload transport failed')
       if (outcome === 'refused') return { ok: false, error: {} }
-      return { ok: true, value: { file: { attachmentId: 'a'.repeat(64), name, bytes: data.byteLength } } }
+      return { ok: true, value: { receiptId: 'receipt-1', file: { attachmentId: 'a'.repeat(64), name, bytes: data.size } } }
     },
   }
   return { fileUpload, uploads }
@@ -228,9 +231,13 @@ describe('a document that has pages', () => {
       pageImages: [{ page: 1, image: blobOf() }, { page: 3, image: blobOf() }],
     })
     expect(warnings).toEqual([])
-    expect(upload.uploads).toEqual([{ sessionId: 's1', bytes: 4, name: 'report.pdf.annotated.pdf' }])
+    // A Blob, declared as a PDF: the shell's upload service streams a Blob through
+    // its own route, while bytes would go through the caller's context and be refused.
+    expect(upload.uploads).toEqual([{ sessionId: 's1', bytes: 4, name: 'report.pdf.annotated.pdf', type: 'application/pdf' }])
     const parts = stub.prompts[0] ?? []
-    expect(parts[0]).toMatchObject({ type: 'file', attachment: { attachmentId: 'a'.repeat(64) } })
+    // The Host stages file parts by receipt: a part naming the stored file
+    // instead gets the whole prompt refused (`session/attachment-invalid`).
+    expect(parts[0]).toEqual({ type: 'file', receiptId: 'receipt-1' })
     expect(parts[1]).toMatchObject({ type: 'image', name: 'report.pdf.p1.annotated.png' })
     expect(parts[2]).toMatchObject({ type: 'image', name: 'report.pdf.p3.annotated.png' })
     expect(parts[3]?.text).toContain('带批注 PDF：/w/report.pdf.annotated.pdf（已作为本条消息的附件发送）')
@@ -256,11 +263,17 @@ describe('a document that has pages', () => {
     })
     expect(stub.prompts[0]?.map(part => part.type)).toEqual(['text'])
     expect(warnings[0]).toContain('没有附件服务')
+    // The message itself must not claim an attachment that never happened.
+    const text = stub.prompts[0]?.[0]?.text ?? ''
+    expect(text).toContain('带批注 PDF：/w/report.pdf.annotated.pdf（未随消息附上，请按此路径打开）')
+    expect(text).not.toContain('已作为本条消息的附件发送')
   })
 
   it('says the same warnings in English when the panel runs in English', async () => {
+    const noStub = stubSessions()
     const noUpload = await deliverAnnotation({
       ...delivery(),
+      sessions: noStub.sessions,
       locale: 'en',
       document: pagedDocument,
       paths: pagedPaths,
@@ -268,6 +281,7 @@ describe('a document that has pages', () => {
       pageImages: [],
     })
     expect(noUpload[0]).toContain('no upload service')
+    expect(noStub.prompts[0]?.[0]?.text).toContain('annotated PDF: /w/report.pdf.annotated.pdf (not attached to this message; open it from this path)')
     const subagent = await deliverAnnotation({
       ...delivery(),
       sessions: stubSessions(true).sessions,
@@ -315,8 +329,10 @@ describe('a document that has pages', () => {
     })
     expect(first[0]).toContain('未能随消息发送')
     const thrown = stubUpload('throws')
+    const thrownStub = stubSessions()
     const second = await deliverAnnotation({
       ...delivery(),
+      sessions: thrownStub.sessions,
       fileUpload: thrown.fileUpload,
       document: pagedDocument,
       paths: pagedPaths,
@@ -324,6 +340,10 @@ describe('a document that has pages', () => {
       pageImages: [],
     })
     expect(second[0]).toContain('upload transport failed')
+    // What DSH Patent showed while bytes were sent as a Uint8Array: the service
+    // throws from the caller's context, and the message must then say the PDF stayed behind.
+    expect(thrownStub.prompts[0]?.map(part => part.type)).toEqual(['text'])
+    expect(thrownStub.prompts[0]?.[0]?.text).toContain('（未随消息附上，请按此路径打开）')
   })
 
   it('does not attach a file to a subagent continuation, which refuses one', async () => {

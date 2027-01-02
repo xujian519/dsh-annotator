@@ -13,7 +13,16 @@ import type { RenderedFigureFacts } from '../shared/annotation'
 import { resolveTranslate, type AnnotatorBodyProps, type BodyContent, type Translate } from './annotator-contract'
 import type { DocumentSeat } from './document-seat'
 import { LazyPdfBody } from './LazyPdfBody'
-import type { OfficeRender, OfficeRenderFailure } from './office-remote'
+import { classifyOfficeFailure, type OfficeFailureKind, type OfficeRender, type OfficeRenderFailure } from './office-remote'
+
+/** Copy key explaining each converter fault the host names a reason for. */
+const FAILURE_COPY: Readonly<Record<Exclude<OfficeFailureKind, 'unavailable' | 'failed'>, string>> = {
+  busy: 'officeBusy',
+  timeout: 'officeTimeout',
+  'too-large': 'officeTooLarge',
+  invalid: 'officeInvalid',
+  changed: 'officeChanged',
+}
 
 /** Seats the entry half injects into the Office body. */
 export interface OfficeBodyInjected {
@@ -61,9 +70,16 @@ function officeRequest(content: BodyContent | undefined): OfficeRequest | undefi
   return content?.kind === 'renderer' ? content as unknown as OfficeRequest : undefined
 }
 
-/** A short message for one failed conversion result. */
+/** A short message for one failed conversion result the host gave no reason for. */
 function failureDetail(error: OfficeRenderFailure): string {
   return error.message !== undefined && error.message !== '' ? error.message : error.code
+}
+
+/** The failure state one classified conversion result renders as. */
+function failureState(error: OfficeRenderFailure, t: Translate): OfficeState {
+  const kind = classifyOfficeFailure(error)
+  if (kind === 'unavailable') return { kind: 'failed', unavailable: true, detail: '' }
+  return { kind: 'failed', unavailable: false, detail: kind === 'failed' ? failureDetail(error) : t(FAILURE_COPY[kind]) }
 }
 
 /** Hex SHA-256 of the converted bytes, using the browser's WebCrypto digest. */
@@ -117,11 +133,7 @@ export function OfficeAnnotatorBody(props: OfficeBodyProps): ReactNode {
         const result = await renderOffice(scope, path, controller.signal)
         if (!live) return
         if (!result.ok) {
-          setState({
-            kind: 'failed',
-            unavailable: result.error.code === 'unavailable',
-            detail: failureDetail(result.error),
-          })
+          setState(failureState(result.error, t))
           request.failed()
           return
         }

@@ -10,6 +10,16 @@
 import type { AnnotationDocument } from '../shared/annotation'
 import { GUARD_HEADER, ROUTE_PREFIX } from '../shared/http'
 
+/**
+ * Browser route of the annotation endpoint, relative to the shell document.
+ *
+ * The shell serves its index with `<base href="./">` so one build works at the
+ * origin root and behind a prefix-stripping proxy mount; a root-absolute
+ * `/dsh-annotator/...` would miss the mount and answer 404. The Host keeps the
+ * absolute path as its route key; only this browser reference drops the slash.
+ */
+const ANNOTATION_ROUTE = `${ROUTE_PREFIX.slice(1)}/annotation`
+
 /** Figure facts and any saved annotation the Host reported. */
 export interface LoadedAnnotation {
   /** Absolute path of the figure on the Host. */
@@ -70,7 +80,7 @@ export async function loadAnnotation(
   // URLSearchParams round-trips the address exactly, including the `+` and `%`
   // characters a `dsh-resource://` address may carry.
   const query = new URLSearchParams({ address })
-  const url = `${ROUTE_PREFIX}/annotation?${query.toString()}`
+  const url = `${ANNOTATION_ROUTE}?${query.toString()}`
   const response = await fetch(url, { headers: { [GUARD_HEADER]: '1' }, signal })
   const body = await response.json() as {
     ok?: boolean
@@ -110,7 +120,7 @@ export async function saveAnnotation(
   // Paged documents (PDF and Office rendered to PDF) travel as the annotated
   // PDF; the Host derives the same split from the figure's own suffix.
   const paged = document.figure.pageCount !== undefined
-  const response = await fetch(`${ROUTE_PREFIX}/annotation`, {
+  const response = await fetch(ANNOTATION_ROUTE, {
     method: 'POST',
     headers: { [GUARD_HEADER]: '1', 'content-type': 'application/json' },
     body: JSON.stringify({

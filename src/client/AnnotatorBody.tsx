@@ -35,7 +35,8 @@ import {
 } from '../shared/annotation'
 import { figureMediaType } from '../shared/figure-kind'
 import { Canvas, nextMarkId, type EditAction, type Tool } from './Canvas'
-import { composeReviewSvg, rasterizePng, bytesToDataUrl, type FigureLayer } from './export'
+import { useDocumentBytes } from './document-bytes'
+import { composeReviewSvg, rasterizePng, bytesToDataUrl, reviewScale, type FigureLayer } from './export'
 import { figureSvgMarkup, parseFigureSvg, svgIntrinsicSize, svgViewBox } from './figure-dom'
 import { RENDER_WIDTH, anchorInDocument, buildRenderedDocument, loadFrameDocument, quoteAnchorInDocument } from './html-dom'
 import { AnnotatorHostError, loadAnnotation, saveAnnotation, type LoadedAnnotation } from './host-api'
@@ -174,6 +175,9 @@ interface Toast {
   readonly tone: Tone
   readonly text: string
 }
+
+/** What the picker's hover preview shows: the box a click would anchor to, and what it is. */
+type PickHover = { readonly bbox: FigureBox; readonly label: string }
 
 /**
  * Whether a keyboard event came from a field the user is typing into.
@@ -348,6 +352,8 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const [fitWidth, setFitWidth] = useState(0)
   const [paneWidth, setPaneWidth] = useState(0)
   const [busy, setBusy] = useState<'saving' | 'sending' | null>(null)
+  // Synchronous twin of `busy`, read by `run` so re-entry is decided before React re-renders.
+  const busyRef = useRef(false)
   const [toast, setToast] = useState<Toast | null>(null)
   const [colorOpen, setColorOpen] = useState(false)
   const [widthOpen, setWidthOpen] = useState(false)
@@ -356,7 +362,34 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
   const [review, setReview] = useState<ReviewSheetData | null>(null)
   const [trayOpen, setTrayOpen] = useState(true)
   const [resolvedOpen, setResolvedOpen] = useState(false)
-  const [pickHover, setPickHover] = useState<{ readonly bbox: FigureBox; readonly label: string } | null>(null)
+  const [pickHover, setPickHover] = useState<PickHover | null>(null)
+  // Picking walks every element under the pointer to find the smallest one around it, so the
+  // hover preview is looked up at most once per animation frame however many pointer events the
+  // frame brings, and always for the latest position; a frame that is already pending covers it.
+  const pickFrameRef = useRef<number | null>(null)
+  const pickLookupRef = useRef<() => PickHover | null>(() => null)
+  const cancelPickFrame = useCallback((): void => {
+    if (pickFrameRef.current === null) return
+    cancelAnimationFrame(pickFrameRef.current)
+    pickFrameRef.current = null
+  }, [])
+  const schedulePickLookup = useCallback((lookup: () => PickHover | null): void => {
+    pickLookupRef.current = lookup
+    if (pickFrameRef.current !== null) return
+    pickFrameRef.current = requestAnimationFrame(() => {
+      pickFrameRef.current = null
+      setPickHover(pickLookupRef.current())
+    })
+  }, [])
+  /** Drop the hover now, together with any lookup still waiting for its frame. */
+  const clearPickHover = useCallback((): void => {
+    cancelPickFrame()
+    setPickHover(null)
+  }, [cancelPickFrame])
+  useEffect(() => cancelPickFrame, [cancelPickFrame])
+  /** The hover preview for an anchor the picker found; none when the pointer is over empty space. */
+  const hoverOf = useCallback((anchor: MarkAnchor | undefined): PickHover | null =>
+    anchor === undefined ? null : { bbox: anchor.bbox, label: anchorHeadline(anchor, messageLocale) }, [messageLocale])
   /** Whether copied/sent messages include the optional element diagnostics. */
   const [includeDiagnostics, setIncludeDiagnostics] = useState(false)
   const [, setPlacementVersion] = useState(0)
@@ -367,7 +400,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
 
   useEffect(() => { ensureStyles(document) }, [])
 
-  const data = props.content?.kind === 'bytes' ? props.content.data : undefined
+  // Native bytes whatever the host delivered: the Blob a newer DSH hands over is
+  // read by the hook, so nothing below branches on the host generation.
+  const content = useDocumentBytes(props.content)
+  const data = content?.kind === 'bytes' ? content.data : undefined
 
   const layer = useMemo((): FigureLayer | null => {
     if (isPage) {
@@ -680,9 +716,9 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
       anchor,
     }
     addMark(mark)
-    setPickHover(null)
+    clearPickHover()
     setSelectedId(mark.id)
-  }, [addMark, autoColor, color])
+  }, [addMark, autoColor, clearPickHover, color])
 
   const removeMark = useCallback((id: string): void => {
     commit(marks.filter(mark => mark.id !== id))
@@ -749,8 +785,8 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     const doc = frameRef.current?.contentDocument
     if (doc === null || doc === undefined) return
     const onMove = (event: MouseEvent): void => {
-      const anchor = anchorInDocument(doc, event.clientX, event.clientY)
-      setPickHover(anchor === undefined ? null : { bbox: anchor.bbox, label: anchorHeadline(anchor, messageLocale) })
+      const { clientX, clientY } = event
+      schedulePickLookup(() => hoverOf(anchorInDocument(doc, clientX, clientY)))
     }
     const onClick = (event: MouseEvent): void => {
       const anchor = anchorInDocument(doc, event.clientX, event.clientY)
@@ -760,7 +796,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
       const anchor = quoteAnchorInDocument(doc)
       if (anchor !== undefined) createAnchoredMark(anchor)
     }
-    const onLeave = (): void => { setPickHover(null) }
+    const onLeave = (): void => { clearPickHover() }
     if (tool === 'pick') {
       doc.addEventListener('mousemove', onMove)
       doc.addEventListener('click', onClick)
@@ -769,11 +805,15 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
         doc.removeEventListener('mousemove', onMove)
         doc.removeEventListener('click', onClick)
         doc.documentElement.removeEventListener('mouseleave', onLeave)
+        cancelPickFrame()
       }
     }
     doc.addEventListener('mouseup', onSelect)
-    return () => { doc.removeEventListener('mouseup', onSelect) }
-  }, [createAnchoredMark, htmlSource, messageLocale, mode, tool])
+    return () => {
+      doc.removeEventListener('mouseup', onSelect)
+      cancelPickFrame()
+    }
+  }, [cancelPickFrame, clearPickHover, createAnchoredMark, hoverOf, htmlSource, mode, schedulePickLookup, tool])
 
   const undo = useCallback((): void => {
     setPast(history => {
@@ -801,25 +841,25 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     setMenuOpen(false)
     setColorOpen(false)
     setWidthOpen(false)
-    setPickHover(null)
-  }, [])
+    clearPickHover()
+  }, [clearPickHover])
 
   const pickMode = useCallback((next: 'view' | 'annotate'): void => {
     setMenuOpen(false)
     setColorOpen(false)
     setWidthOpen(false)
     setShortcutsOpen(false)
-    setPickHover(null)
+    clearPickHover()
     chooseMode(next)
-  }, [chooseMode])
+  }, [chooseMode, clearPickHover])
 
   // A tool belongs to a surface: switching to a figure that offers no picker or
   // quote tool falls back to the arrow rather than holding an unavailable tool.
   useEffect(() => {
     if (toolsFor(mediaType).some(entry => entry.tool === tool)) return
     setTool('arrow')
-    setPickHover(null)
-  }, [mediaType, tool])
+    clearPickHover()
+  }, [clearPickHover, mediaType, tool])
 
   const stepZoom = useCallback((factor: number): void => {
     setZoom(current => {
@@ -888,8 +928,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
 
   const exportPng = useCallback(async (target: FigureLayer): Promise<Blob> => {
     const svg = composeReviewSvg(target, marks)
-    const exportScale = Math.min(2, Math.max(1, 2400 / Math.max(target.width, target.height)))
-    return await rasterizePng(svg, target.width, target.height, exportScale)
+    return await rasterizePng(svg, target.width, target.height, reviewScale(target.width, target.height))
   }, [marks])
 
   const buildDocument = useCallback((target: { readonly width: number; readonly height: number }, documentMarks: readonly AnnotationMark[]): AnnotationDocument | null => {
@@ -919,6 +958,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     // not a surface a marks file may describe.
     if (marks.length === 0 || size === null || size.height <= 0) return
     if (deliver && activeMarks.length === 0) return
+    // A second submission can arrive (Cmd+Enter twice) before React has rendered
+    // the disabled toolbar, so the ref, not the state, decides re-entry.
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(deliver ? 'sending' : 'saving')
     notify(t(deliver ? 'sending' : 'saving'), 'info')
     try {
@@ -962,6 +1005,7 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
     } catch (error) {
       setToast({ tone: 'error', text: `${t('saveError')}${error instanceof Error ? error.message : String(error)}` })
     } finally {
+      busyRef.current = false
       setBusy(null)
     }
   }, [activeMarks.length, address, buildDocument, exportPng, includeDiagnostics, layer, marks, marks.length, messageLocale, notify, props.sessions, sessionId, size, summary, t])
@@ -1512,10 +1556,10 @@ export function AnnotatorBody(props: AnnotatorBodyProps): ReactNode {
                   <div ref={figureHostRef} className="da-figure-host"
                     onPointerMove={(event) => {
                       if (mode !== 'annotate' || tool !== 'pick') return
-                      const anchor = svgAnchorAt(figureHostRef.current, size, event.clientX, event.clientY)
-                      setPickHover(anchor === undefined ? null : { bbox: anchor.bbox, label: anchorHeadline(anchor, messageLocale) })
+                      const { clientX, clientY } = event
+                      schedulePickLookup(() => hoverOf(svgAnchorAt(figureHostRef.current, size, clientX, clientY)))
                     }}
-                    onPointerLeave={() => { if (mode === 'annotate' && tool === 'pick') setPickHover(null) }}
+                    onPointerLeave={() => { if (mode === 'annotate' && tool === 'pick') clearPickHover() }}
                     onClick={(event) => {
                       if (mode !== 'annotate' || tool !== 'pick') return
                       const anchor = svgAnchorAt(figureHostRef.current, size, event.clientX, event.clientY)

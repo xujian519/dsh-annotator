@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import type { AnnotationMark, RenderedFigureFacts } from '../../shared/annotation'
-import type { AnnotatorBodyProps, BodyContent, PageSurface, SurfaceDraft, Translate } from '../annotator-contract'
+import type { AnnotatorBodyProps, BytesContent, PageSurface, SurfaceDraft, Translate } from '../annotator-contract'
 import type { DocumentSeat, PageImage, PagedAnnotationInput } from '../document-seat'
 import { annotatePdf, type PageAnnotateInput } from './annotate'
 import { MAX_DENSITY, rasterScaleFor } from './raster-scale'
@@ -36,8 +36,8 @@ export interface PdfBodyInjected {
 
 /** Everything the PDF body renders with. */
 export type PdfBodyProps = PdfBodyInjected & {
-  /** Document content: complete bytes for a `bytes-complete` renderer. */
-  readonly content?: BodyContent | undefined
+  /** Document content: complete native bytes for a `bytes-complete` renderer, already resolved from whatever the host delivered. */
+  readonly content?: BytesContent | undefined
   /** The tab's `dsh-resource://file/…` address. */
   readonly resourceAddress?: string | undefined
   /** Owner callback that registers the body's scrollport. */
@@ -195,6 +195,8 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
   const [stale, setStale] = useState(false)
   const [renderStale, setRenderStale] = useState(false)
   const [busy, setBusy] = useState<'saving' | 'sending' | null>(null)
+  // Synchronous twin of `busy`, read by `run` so re-entry is decided before React re-renders.
+  const busyRef = useRef(false)
   const [status, setStatus] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null)
   const pageCount = pdf === null ? 0 : pdf.pageCount
   /** The page actually shown: a restored draft's page is clamped once the document opens. */
@@ -486,6 +488,10 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
     if (input.marks.length === 0 || bytes === undefined) return
     const pages = activePages(marks)
     if (deliver && pages.length === 0) return
+    // A second submission can arrive before React has rendered the disabled
+    // toolbar, so the ref, not the state, decides re-entry.
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(deliver ? 'sending' : 'saving')
     setStatus({ tone: 'info', text: copy(deliver ? 'sending' : 'saving') })
     try {
@@ -519,6 +525,7 @@ export function PdfBody(props: PdfBodyProps): ReactNode {
     } catch (cause) {
       setStatus({ tone: 'error', text: `${copy('saveError')}${cause instanceof Error ? cause.message : String(cause)}` })
     } finally {
+      busyRef.current = false
       setBusy(null)
     }
   }, [address, bytes, collect, marks, summary])

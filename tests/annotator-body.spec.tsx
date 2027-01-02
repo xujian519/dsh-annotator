@@ -192,6 +192,13 @@ async function click(element: Element): Promise<void> {
   })
 }
 
+/** Let the next animation frame run inside act; the picker's hover lookup waits for one. */
+async function nextFrame(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => { requestAnimationFrame(() => { resolve() }) })
+  })
+}
+
 /** Type into one text field inside act. */
 async function type(element: HTMLTextAreaElement | HTMLInputElement, value: string): Promise<void> {
   await act(async () => {
@@ -330,6 +337,15 @@ describe('figure loading', () => {
     mounted = await svgBody()
     const figureHost = document.querySelector('.da-figure')
     expect(figureHost?.querySelector('text')?.textContent).toBe('102')
+    expect(document.querySelector('svg.da-overlay')).not.toBeNull()
+  })
+
+  it('reads a Blob the newer host delivers before inlining the SVG', async () => {
+    stubFetch()
+    // The hook's own spec holds the body back until the read; here the read
+    // finishes inside the mount, and what matters is that the figure then shows.
+    mounted = await svgBody({}, { content: { kind: 'bytes', data: new Blob([svgBytes()], { type: 'image/svg+xml' }) } })
+    expect(document.querySelector('.da-figure')?.querySelector('text')?.textContent).toBe('102')
     expect(document.querySelector('svg.da-overlay')).not.toBeNull()
   })
 
@@ -655,7 +671,8 @@ describe('saving', () => {
     mounted = result
     await click(button(document.body, zh.save))
     const post = result.calls.find(call => call.init?.method === 'POST')
-    expect(post?.url).toBe('/dsh-annotator/annotation')
+    // Document-relative on purpose: the shell serves under `<base href="./">`.
+    expect(post?.url).toBe('dsh-annotator/annotation')
     const body = postBody(post)
     expect(body['address']).toBe(SVG_ADDRESS)
     expect(typeof body['reviewImage']).toBe('string')
@@ -1348,6 +1365,38 @@ describe('P1 chrome: tiers, inline composer, tray and shortcuts', () => {
     expect(document.querySelector('.da-toast')?.textContent).toContain(zh.saved)
   })
 
+  it('writes once when save is submitted twice before the toolbar can disable itself', async () => {
+    // Two clicks in one tick both reach the handler: React has not rendered the
+    // disabled toolbar yet, so only the in-flight guard keeps the second one out.
+    let finish: (() => void) | undefined
+    const posts: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts.push(init.body)
+        await new Promise<void>((resolve) => { finish = resolve })
+        return { json: async () => ({ ok: true, annotationPath: '/w/fig.annot.json', reviewPath: null }), status: 200 }
+      }
+      return { json: async () => hostPayload({ annotation: saved }), status: 200 }
+    }))
+    mounted = await mountBody({ content: { kind: 'bytes', data: svgBytes() }, resourceAddress: SVG_ADDRESS })
+    const save = button(document.body, zh.save)
+    await act(async () => {
+      save.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      save.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      for (let turn = 0; turn < 8; turn += 1) await Promise.resolve()
+    })
+    expect(posts).toHaveLength(1)
+    await act(async () => {
+      finish?.()
+      for (let turn = 0; turn < 8; turn += 1) await Promise.resolve()
+    })
+    expect(posts).toHaveLength(1)
+    expect(document.querySelector('.da-toast')?.textContent).toContain(zh.saved)
+    // Once the write is done the button submits again.
+    await click(button(document.body, zh.save))
+    expect(posts).toHaveLength(2)
+  })
+
   it('fits the zoom from the percentage pill and handles stage scrolls', async () => {
     mounted = await svgBody({}, {}, { stageWidth: 500 })
     const surface = defined(document.querySelector('.da-surface')) as HTMLElement
@@ -1522,11 +1571,18 @@ describe('P2 closed loop: picking, quoting, intent and status', () => {
 
     await click(button(document.body, zh.toolPick))
     await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 10 }))
+    // The hover is looked up on the next animation frame, not on the event.
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    await nextFrame()
     expect(defined(document.querySelector('.da-pick-hover')).textContent).toContain('元素文字「102」')
     await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 190, clientY: 90 }))
+    await nextFrame()
     expect(document.querySelector('.da-pick-hover')).toBeNull()
+    // Leaving the figure drops the hover at once, and the frame still waiting is cancelled.
     await fire(host, new MouseEvent('pointermove', { bubbles: true, clientX: 20, clientY: 10 }))
     await fire(host, new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    await nextFrame()
     expect(document.querySelector('.da-pick-hover')).toBeNull()
     await click(host)
     // Clicking empty figure space adds nothing; clicking the element adds one mark.
@@ -1537,6 +1593,44 @@ describe('P2 closed loop: picking, quoting, intent and status', () => {
     expect(defined(document.querySelector('.da-composer-anchor')).textContent).toContain('元素文字「102」')
     expect(defined(document.querySelector('.da-composer-kind')).textContent).toBe(zh.kindElement)
     expect(defined(document.querySelector('.da-mark-sum')).textContent).toContain(zh.kindElement)
+  })
+
+  it('looks the hover up once per animation frame, for the last position a burst of moves reports', async () => {
+    mounted = await svgBody()
+    const host = defined(document.querySelector('.da-figure-host')) as HTMLElement
+    const text = defined(host.querySelector('text'))
+    stubRect(host, { left: 0, top: 0, width: 200, height: 100 })
+    stubRect(text, { left: 10, top: 5, width: 60, height: 20 })
+    let measured = 0
+    const measure = text.getBoundingClientRect.bind(text)
+    Object.defineProperty(text, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => { measured += 1; return measure() },
+    })
+    await click(button(document.body, zh.annotate))
+    await click(button(document.body, zh.toolPick))
+    const burst = (points: readonly (readonly [number, number])[]): Promise<void> => act(async () => {
+      for (const [clientX, clientY] of points) host.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY }))
+    })
+    // Five moves inside one frame cost one lookup, and it reads the element twice: once in the
+    // scan for the smallest box around the pointer and once for the element it describes.
+    await burst([[20, 10], [21, 11], [22, 12], [23, 13], [24, 14]])
+    expect(measured).toBe(0)
+    await nextFrame()
+    expect(measured).toBe(2)
+    expect(defined(document.querySelector('.da-pick-hover')).textContent).toContain('元素文字「102」')
+    // The frame answers for the last position of the burst, not the first.
+    await burst([[20, 10], [190, 90]])
+    await nextFrame()
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    await burst([[190, 90], [20, 10]])
+    await nextFrame()
+    expect(document.querySelector('.da-pick-hover')).not.toBeNull()
+    // Picking another tool drops the hover and the frame still waiting for it.
+    await burst([[190, 90]])
+    await click(button(document.body, zh.toolArrow))
+    await nextFrame()
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
   })
 
   it('includes element diagnostics in copy and send only when the reader opts in', async () => {
@@ -1602,11 +1696,16 @@ describe('P2 closed loop: picking, quoting, intent and status', () => {
     stubRect(defined(doc.querySelector('#s')), { left: 0, top: 0, width: 1024, height: 800 })
     stubRect(defined(doc.querySelector('#lead')), { left: 0, top: 0, width: 1024, height: 200 })
     await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 50 }))
+    await nextFrame()
     expect(defined(document.querySelector('.da-pick-hover')).textContent).toContain('元素文字「第一段」')
     await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 1000, clientY: 1700 }))
+    await nextFrame()
     expect(document.querySelector('.da-pick-hover')).toBeNull()
     await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 50 }))
     await fire(doc.documentElement, new MouseEvent('mouseleave'))
+    expect(document.querySelector('.da-pick-hover')).toBeNull()
+    // Leaving the document cancels the frame that was still waiting to look the hover up.
+    await nextFrame()
     expect(document.querySelector('.da-pick-hover')).toBeNull()
     // Empty space adds nothing; the element adds one anchored mark.
     await fire(doc, new MouseEvent('click', { bubbles: true, clientX: 1000, clientY: 1700 }))
@@ -1618,6 +1717,7 @@ describe('P2 closed loop: picking, quoting, intent and status', () => {
     await click(button(document.body, zh.view))
     expect(result.frame.getAttribute('data-tool')).toBe('select')
     await fire(doc, new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 50 }))
+    await nextFrame()
     expect(document.querySelector('.da-pick-hover')).toBeNull()
   })
 

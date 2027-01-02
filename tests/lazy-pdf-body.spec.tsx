@@ -6,18 +6,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnnotatorBodyProps } from '../src/client/AnnotatorBody'
 import { LazyPdfBody, type LazyPdfBodyProps } from '../src/client/LazyPdfBody'
 import { en, zh } from '../src/client/locales'
-// For its side effect: React only flushes a lazy boundary from act() when the
+// For its side effect: React only flushes updates from act() when the
 // environment says the test is an act environment, and that flag is global.
 import './dom'
 
+/** The chunk, as the boundary's dynamic import names it. */
+const CHUNK = '../src/client/pdf/pdf'
+
+/** What the chunk's PDF opener was handed, one entry per open. */
+const opened = vi.hoisted(() => ({ calls: [] as unknown[] }))
+
 vi.mock('../src/client/pdf/runtime', () => ({
-  openPdf: async () => ({
-    pageCount: 1,
-    size: async () => ({ width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] }),
-    render: async () => ({ dataUrl: 'data:image/png;base64,p1', width: 100, height: 100, pixelWidth: 100, pixelHeight: 100 }),
-    text: async () => [],
-    destroy: async () => {},
-  }),
+  // Same shape as the real opener: PDF.js takes bytes or a string, nothing else.
+  openPdf: async (data: unknown) => {
+    opened.calls.push(data)
+    if (!(data instanceof Uint8Array)) throw new Error('Invalid PDF binary data: either TypedArray, string, or array-like object is expected in the data property.')
+    return {
+      pageCount: 1,
+      size: async () => ({ width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] }),
+      render: async () => ({ dataUrl: 'data:image/png;base64,p1', width: 100, height: 100, pixelWidth: 100, pixelHeight: 100 }),
+      text: async () => [],
+      destroy: async () => {},
+    }
+  },
 }))
 
 /** The annotator double the chunk receives through its props. */
@@ -92,6 +103,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   roots = []
+  opened.calls = []
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 })
   vi.stubGlobal('ResizeObserver', StubResizeObserver)
 })
@@ -99,16 +111,69 @@ beforeEach(() => {
 afterEach(() => {
   for (const root of roots) root.unmount()
   roots = []
+  // A spec that made the chunk fail to load must not leave that standing.
+  vi.doUnmock(CHUNK)
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
   delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth
 })
 
 describe('the lazy PDF body', () => {
-  it('suspends on the fallback copy, then renders the chunk', async () => {
+  it('shows the loading copy, then renders the chunk', async () => {
     const { host } = renderSync({ localeId: 'zh' })
     expect(host.textContent).toContain(zh.pdfRendering)
     await settle()
+    expect(host.textContent).toContain('stub pages data:image/png;base64,p1')
+  })
+
+  it('shows a retry when the chunk fails to arrive, and loads it on retry', async () => {
+    // A chunk script that never arrives (a dropped connection, a host that
+    // restarted) must be a visible state with a way out, not a throw at the shell.
+    vi.doMock(CHUNK, () => { throw new Error('chunk script failed to load') })
+    const { host } = renderSync({ localeId: 'zh' })
+    await settle()
+    expect(host.textContent).toContain(zh.pdfRendererFailed)
+    expect(host.querySelector('[role="alert"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('stub pages')
+    vi.doUnmock(CHUNK)
+    const retry = host.querySelector<HTMLButtonElement>('button.da-btn')
+    if (retry === null) throw new Error('the failure state rendered no retry')
+    expect(retry.textContent).toBe(zh.pdfRendererRetry)
+    await act(async () => { retry.click() })
+    expect(host.textContent).toContain(zh.pdfRendering)
+    expect(host.textContent).not.toContain(zh.pdfRendererFailed)
+    await settle()
+    expect(host.textContent).toContain('stub pages data:image/png;base64,p1')
+    expect(host.querySelector('.da-chunk-failed')).toBeNull()
+  })
+
+  it('does not touch a body that unmounted before the chunk arrived', async () => {
+    // Both ways the import can settle: the chunk comes, or it fails.
+    const gone = renderSync({ localeId: 'zh' })
+    act(() => { gone.root.unmount() })
+    roots = []
+    vi.doMock(CHUNK, () => { throw new Error('chunk script failed to load') })
+    const refused = renderSync({ localeId: 'zh' })
+    act(() => { refused.root.unmount() })
+    roots = []
+    await settle()
+    expect(gone.host.textContent).toBe('')
+    expect(refused.host.textContent).toBe('')
+  })
+
+  it('hands the chunk native bytes, whether the host delivered bytes or a Blob', async () => {
+    // DSH Patent 0.2 delivers bytes; they reach the opener as they are.
+    renderSync({ localeId: 'zh' })
+    await settle()
+    expect(opened.calls).toEqual([new Uint8Array([1])])
+    opened.calls = []
+    // DSH 0.4.1 delivers a Blob; the boundary reads it first, because PDF.js
+    // refuses anything that is not bytes and the chunk must not know why.
+    const { host } = renderSync({ localeId: 'zh', content: { kind: 'bytes', data: new Blob([new Uint8Array([1])]) } })
+    expect(host.textContent).toContain(zh.pdfRendering)
+    expect(opened.calls).toEqual([])
+    await settle()
+    expect(opened.calls).toEqual([new Uint8Array([1])])
     expect(host.textContent).toContain('stub pages data:image/png;base64,p1')
   })
 
